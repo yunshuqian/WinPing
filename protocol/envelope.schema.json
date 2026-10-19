@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://winping.local/schema/envelope.json",
+  "title": "WinPing Envelope",
+  "description": "端到端消息信封。手机是唯一数据所有者，桌面端只负责落地。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "id", "deviceId", "seq", "sentAt", "from", "body", "route"],
+  "properties": {
+    "v": {
+      "type": "integer",
+      "const": 1,
+      "description": "协议版本号。字段变更时递增，接收方必须拒绝未知主版本。"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "全局唯一消息 ID。多通道（LAN + 云）并存时靠它幂等去重。"
+    },
+    "deviceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "发送端设备标识。一个账号下可有多个设备。"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "设备维度单调递增序号。用于缺口检测与断线补发。"
+    },
+    "sentAt": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "消息产生时间，Unix 毫秒。"
+    },
+    "from": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "发件人号码或应用标识，可为空串。"
+    },
+    "body": {
+      "type": "string",
+      "maxLength": 4096,
+      "description": "短信或通知的完整正文。长度上限是防滥用边界，防止信封被当成大块数据通道。"
+    },
+    "code": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4,8}$",
+      "description": "提取出的验证码。未识别时为 null，落地方回退到复制整条正文。"
+    },
+    "route": {
+      "type": "string",
+      "enum": ["lan", "cloud"],
+      "description": "本条消息实际走的传输适配器，仅用于可观测性与路由统计。"
+    }
+  }
+}

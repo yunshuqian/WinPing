@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WinPing</string>
+
+    <string name="channel_sync">验证码同步</string>
+    <string name="notif_title">WinPing 正在同步</string>
+    <string name="notif_text">收到验证码会自动写入电脑剪贴板</string>
+
+    <string name="title_endpoint">桌面端地址</string>
+    <string name="title_pairing_key">配对密钥</string>
+    <string name="action_show_key">显示密钥</string>
+    <string name="action_hide_key">隐藏密钥</string>
+
+    <string name="action_save_and_start">保存并启动同步</string>
+    <string name="action_request_permissions">申请短信权限</string>
+    <string name="action_notification_access">授权通知使用权</string>
+
+    <string name="toast_started">同步服务已启动</string>
+</resources>
