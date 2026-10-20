@@ -1,9 +1,9 @@
 import java.util.Properties
 
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
 }
 
 // 正式版签名凭据放在根目录、已被 .gitignore 排除的 keystore.properties 里；
@@ -17,7 +17,7 @@ android {
     namespace = "io.winping.android"
     compileSdk = 36
     // 本机只装了 build-tools 35.0.0，显式指定，避免 AGP 去下载 34.0.0
-    buildToolsVersion = "35.0.0"
+    buildToolsVersion = libs.versions.buildTools.get()
 
     defaultConfig {
         applicationId = "io.winping"
@@ -76,15 +76,15 @@ android {
 dependencies {
     implementation(project(":core"))
 
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.activity:activity-compose:1.9.2")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
 
     // UI 一律用 Compose Material 3 组件 + Material Icons，不手写样式（见 ARCHITECTURE.md §8）
-    implementation(platform("androidx.compose:compose-bom:2024.09.03"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
 
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.okhttp)
 }

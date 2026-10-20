@@ -1,0 +1,52 @@
+# 版本目录 —— 全仓版本号的唯一来源。
+#
+# 之前版本号散在 4 个 build 脚本里（Kotlin 2.0.20 写了 6 遍、coroutines 1.8.1 写了 3 遍），
+# 升级要逐个手改、漏一处就漂移（见审查 R-05）。
+#
+# 用法：插件用 alias(libs.plugins.xxx)，依赖用 libs.xxx.yyy。
+# `libs` 访问器由 Gradle 依据本文件自动生成，无需在 settings 里额外声明。
+
+[versions]
+agp = "8.6.1"
+kotlin = "2.0.20"
+compose = "1.7.0"
+composeBom = "2024.09.03"
+coroutines = "1.8.1"
+serializationJson = "1.7.3"
+okhttp = "4.12.0"
+androidxCoreKtx = "1.13.1"
+androidxActivityCompose = "1.9.2"
+javaWebsocket = "1.5.7"
+# 本机只装了 build-tools 35.0.0，显式指定可避免 AGP 去下载 34.0.0。
+# 这是**本机环境约束**，不是项目选型 —— 换机器时可能要改（见审查 R-05 剩余项）。
+buildTools = "35.0.0"
+
+[libraries]
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+kotlinx-coroutines-swing = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-swing", version.ref = "coroutines" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
+
+androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCoreKtx" }
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidxActivityCompose" }
+# Compose BOM 统管下面三个 androidx compose 构件的版本，故它们不各自写版本。
+androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+androidx-compose-ui = { module = "androidx.compose.ui:ui" }
+androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
+androidx-compose-material-icons-extended = { module = "androidx.compose.material:material-icons-extended" }
+
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+
+# 桌面端唯一引入的非 UI 第三方库：WebSocket 服务端，不自己手写 RFC6455。
+java-websocket = { module = "org.java-websocket:Java-WebSocket", version.ref = "javaWebsocket" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+compose = { id = "org.jetbrains.compose", version.ref = "compose" }

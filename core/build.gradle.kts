@@ -1,9 +1,9 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-    kotlin("multiplatform")
-    id("com.android.library")
-    id("org.jetbrains.kotlin.plugin.serialization")
+    alias(libs.plugins.kotlin.multiplatform)
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 kotlin {
@@ -13,14 +13,14 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
+            implementation(libs.kotlinx.coroutines.core)
             // implementation 而非 api：Envelope / Frame / Beacon 的 encode/decode 都在
             // core 内部完成，消费方只调这几个入口，不需要拿到序列化器。
-            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+            implementation(libs.kotlinx.serialization.json)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+            implementation(libs.kotlinx.coroutines.test)
         }
 
         // androidMain 与 jvmMain 都是 JVM，共享一份实现 —— 同一段 I/O 胶水不写两遍。
@@ -49,7 +49,7 @@ android {
     namespace = "io.winping.core"
     compileSdk = 36
     // 本机只装了 build-tools 35.0.0，显式指定，避免 AGP 去下载 34.0.0
-    buildToolsVersion = "35.0.0"
+    buildToolsVersion = libs.versions.buildTools.get()
 
     defaultConfig {
         minSdk = 26
