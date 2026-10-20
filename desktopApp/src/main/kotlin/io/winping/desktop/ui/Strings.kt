@@ -1,11 +1,6 @@
 package io.winping.desktop.ui
 
-/**
- * 桌面端界面与状态文案。
- *
- * 集中一处，而不是散在 Composable 里当字面量 —— 便于后续国际化，
- * 也避免同一个词在多个地方拼写不一致。
- */
+/** 桌面端界面与状态文案，集中一处便于国际化，避免同一词多处拼写不一致。 */
 object Strings {
 
     const val APP_TITLE = "WinPing 桌面端"
@@ -24,9 +19,8 @@ object Strings {
     const val PORT_DIALOG_ACTION_USE = "使用新端口重启"
     const val PORT_DIALOG_ACTION_EXIT = "不用了，退出"
 
-    fun portOccupied(addr: String, reason: String): String =
-        "无法监听 $addr。\n原因：$reason\n请输入一个未被占用的新端口，桌面端会用它重启。\n" +
-            "注意：换端口后手机端「桌面端地址」也要同步改（或重新点一次自动发现）。"
+    fun portOccupied(addr: String, reason: String): String = "无法监听 $addr。\n原因：$reason\n请输入一个未被占用的新端口，桌面端会用它重启。\n" +
+        "注意：换端口后手机端「桌面端地址」也要同步改（或重新点一次自动发现）。"
 
     fun portInvalid(raw: String): String = "「$raw」不是有效端口，请输入 1–65535 的数字。"
     const val PORT_STILL_OCCUPIED = "该端口也被占用，请换一个。"
@@ -46,8 +40,26 @@ object Strings {
     /** 空值占位符。 */
     const val BLANK = "—"
 
-    fun running(listen: String, uptimeSeconds: Long): String =
-        "$STATUS_RUNNING · $STATUS_LISTEN $listen · $STATUS_UPTIME ${uptimeSeconds}s"
+    fun running(listen: String, uptimeSeconds: Long): String = "$STATUS_RUNNING · $STATUS_LISTEN $listen · $STATUS_UPTIME ${uptimeSeconds}s"
 
     fun historyItem(seq: Long, from: String): String = "#$seq  $from"
+
+    /** 历史条目可点击重新复制；不写提示用户发现不了这个操作。 */
+    const val TIP_CLICK_TO_COPY = "点击条目可重新复制到剪贴板"
+
+    /** 托盘气泡。不带验证码原文，与日志同口径（敏感内容只留形态）。 */
+    const val NOTIFY_LANDED_TITLE = "WinPing"
+    fun notifyLanded(seq: Long): String = "验证码已复制到剪贴板（#$seq）"
+
+    const val NOTIFY_HIDE_HINT_TITLE = "WinPing 已最小化到托盘"
+    const val NOTIFY_HIDE_HINT_BODY = "程序仍在后台收码；点托盘图标回到主窗口，退出请右键选「退出」"
+
+    /** 托盘菜单与界面开关行。 */
+    const val TRAY_SHOW_WINDOW = "显示主窗口"
+    const val TRAY_AUTO_START = "开机自动启动"
+    const val TRAY_EXIT = "退出"
+    const val LABEL_AUTO_START = "开机自动启动"
+    const val LABEL_AUTO_START_HINT = "登录 Windows 后自动运行 WinPing（仅对当前用户）"
+    const val LABEL_TRAY_RESIDENT = "关闭窗口时最小化到托盘"
+    const val LABEL_TRAY_RESIDENT_HINT = "开启：点 X 缩到托盘继续收码；关闭：点 X 直接退出程序"
 }

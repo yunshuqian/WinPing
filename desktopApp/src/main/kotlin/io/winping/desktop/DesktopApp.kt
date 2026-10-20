@@ -1,5 +1,6 @@
 package io.winping.desktop
 
+import io.winping.core.Envelope
 import io.winping.core.ProtocolDefaults
 import io.winping.data.JvmTextFile
 import io.winping.desktop.discovery.UdpBeacon
@@ -7,6 +8,8 @@ import io.winping.desktop.sink.ClipboardSink
 import io.winping.desktop.sink.CompositeSink
 import io.winping.desktop.sink.DuplicateGuardSink
 import io.winping.desktop.sink.HistorySink
+import io.winping.desktop.sink.LandResult
+import io.winping.desktop.sink.Sink
 import io.winping.desktop.transport.BridgeServer
 import io.winping.desktop.ui.Strings
 import io.winping.desktop.ui.UiState
@@ -18,12 +21,7 @@ import java.nio.channels.FileLock
 import java.nio.file.StandardOpenOption
 import java.security.SecureRandom
 
-/**
- * 桌面端的全部配置项，来自命令行参数或环境变量。
- *
- * 协议级默认值（端口、路径、目录名）统一从 [ProtocolDefaults] 取，
- * 与 Android 端共用一份，不在这里重复硬编码。
- */
+/** 桌面端配置项，来自命令行/环境变量；协议级默认值统一取 [ProtocolDefaults]。 */
 data class Config(
     val listenHost: String = DEFAULT_HOST,
     val listenPort: Int = ProtocolDefaults.PORT,
@@ -33,11 +31,8 @@ data class Config(
     val historyPath: String = defaultHistoryPath(),
     val historyLimit: Int = HistorySink.DEFAULT_LIMIT,
     /**
-     * UDP 发现信标。手机端 `BeaconDiscovery` 会按需监听它来「自动发现」桌面端地址，
-     * 因此默认开启；不想暴露时用 `-beacon false` 关掉（见审查 R-10 / R-37）。
-     *
-     * 注意载荷里的 `host` 只是参考值：桌面端默认绑 `0.0.0.0`，那是通配地址，
-     * 接收方一律以**数据报源地址**为准。
+     * UDP 发现信标，`-beacon false` 关闭（见审查 R-10 / R-37）。
+     * 载荷里的 `host` 只是参考值（默认绑 `0.0.0.0` 通配地址），接收方一律以数据报源地址为准。
      */
     val enableBeacon: Boolean = true,
     val beaconPort: Int = ProtocolDefaults.BEACON_PORT,
@@ -54,10 +49,10 @@ data class Config(
         /** 单实例锁文件，与密钥/历史同目录。 */
         private const val LOCK_FILE = "instance.lock"
 
-        /**
-         * 密钥字符集刻意剔除 `0/O/1/I/L` —— 密钥要靠用户肉眼照抄到手机端，
-         * 易混字符会让「配对失败」被误判成链路问题。
-         */
+        /** 托盘常驻开关的落盘文件，与密钥同目录；读不出按「开」。 */
+        private const val TRAY_RESIDENT_FILE = "tray-resident.txt"
+
+        /** 密钥字符集剔除 `0/O/1/I/L`：密钥要靠肉眼照抄到手机端，易混字符会让配对失败被误判成链路问题。 */
         private const val KEY_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
         fun defaultHistoryPath(): String {
@@ -75,12 +70,30 @@ data class Config(
             return File(home, "${ProtocolDefaults.APP_DIR}${File.separator}${LOCK_FILE}").path
         }
 
+        fun defaultTrayResidentPath(): String {
+            val home = System.getProperty("user.home") ?: "."
+            return File(home, "${ProtocolDefaults.APP_DIR}${File.separator}${TRAY_RESIDENT_FILE}").path
+        }
+
+        /** 托盘常驻偏好：默认开（关窗隐藏到托盘）；文件不存在/读不出也按默认。 */
+        fun loadTrayResident(path: String = defaultTrayResidentPath()): Boolean =
+            File(path).takeIf { it.isFile }
+                ?.let { runCatching { it.readText() }.getOrNull() }
+                ?.trim()
+                ?.let { it != "false" }
+                ?: true
+
+        /** 尽力落盘、失败不报错，与密钥落盘同口径。 */
+        fun saveTrayResident(enabled: Boolean, path: String = defaultTrayResidentPath()) {
+            runCatching {
+                File(path).parentFile?.mkdirs()
+                File(path).writeText(enabled.toString())
+            }
+        }
+
         /**
-         * 解析本次生效的配对密钥，并**统一落盘**，形成单一真源。
-         *
-         * 命令行/环境变量给了就用它，同时写进落盘文件；没给才走「读落盘、没有就生成」。
-         * 显式给的也必须落盘：早先只有自动生成的那把会留痕，于是「先带 -key 调试、
-         * 之后改双击」会拿到另一把随机密钥，手机端必须重配（进度 10-20 §九#6）。
+         * 解析本次生效的配对密钥，并**统一落盘**形成单一真源。
+         * 显式给的也必须落盘：否则「先带 -key 调试、之后改双击」会拿到另一把随机密钥，手机端必须重配（进度 10-20 §九#6）。
          */
         fun resolvePairingKey(explicit: String?, path: String = defaultKeyPath()): String {
             if (explicit.isNullOrBlank()) return loadOrCreatePairingKey(path)
@@ -89,11 +102,7 @@ data class Config(
             return explicit
         }
 
-        /**
-         * 取配对密钥：命令行与环境变量都没给时的兜底，保证双击即可运行。
-         *
-         * 首次运行生成随机密钥并落盘，之后复用同一份 —— 手机端只需配一次。
-         */
+        /** 取配对密钥的兜底（命令行/环境变量都没给）：首次生成随机密钥并落盘，之后复用同一份。 */
         fun loadOrCreatePairingKey(path: String = defaultKeyPath()): String {
             readPersistedKey(path)?.let { return it }
 
@@ -103,16 +112,12 @@ data class Config(
         }
 
         /** 读取已落盘密钥；文件不存在或读不出内容时返回 null。 */
-        private fun readPersistedKey(path: String): String? =
-            File(path).takeIf { it.isFile }
-                ?.let { runCatching { it.readText() }.getOrNull() }
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
+        private fun readPersistedKey(path: String): String? = File(path).takeIf { it.isFile }
+            ?.let { runCatching { it.readText() }.getOrNull() }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
-        /**
-         * 尽力落盘。失败不回退成报错：宁可这次不持久化，也要让窗口开出来
-         * （安全工具或沙箱可能拦写 `%USERPROFILE%\.winping\`）。
-         */
+        /** 尽力落盘、失败不报错：安全软件/沙箱可能拦写 `%USERPROFILE%\.winping\`，不能因此让窗口开不出来。 */
         private fun persistKey(path: String, key: String) {
             runCatching {
                 File(path).parentFile?.mkdirs()
@@ -127,34 +132,34 @@ data class Config(
             }
         }
 
-        /**
-         * 生成一把新密钥并**立即落盘**（界面「刷新密钥」用）。
-         * 走 [resolvePairingKey] 的显式分支，落盘这一步复用同一份逻辑，保证「单一真源」不被绕开。
-         */
+        /** 生成一把新密钥并**立即落盘**（界面「刷新密钥」用），落盘复用 [resolvePairingKey] 保证单一真源。 */
         fun newPairingKey(): String = resolvePairingKey(explicit = generatePairingKey())
     }
 }
 
 /**
  * 桌面端组装根 —— 唯一一处把端口和适配器接起来的地方。
- *
- * 换落地方式、换传输、加发现机制，都只动这里，[io.winping.desktop.sink] 与
- * [io.winping.desktop.transport] 保持不变。
+ * [onLanded] 每成功落地一条回调一次（带 seq），界面据此立刻刷新并弹托盘提示，不等轮询。
  */
-class DesktopApp(private val cfg: Config, private val log: (String) -> Unit = {}) {
+class DesktopApp(
+    private val cfg: Config,
+    private val log: (String) -> Unit = {},
+    private val onLanded: (seq: Long) -> Unit = {},
+) {
 
     private val history = HistorySink(JvmTextFile(cfg.historyPath), cfg.historyLimit)
 
+    /** 界面「点击历史条目重新复制」用的剪贴板适配器，模式与自动落地一致。 */
+    private val clipboard = ClipboardSink(cfg.clipboardMode)
+
     /**
      * 落地链：**幂等闸门 → 剪贴板 + 历史**。
-     *
-     * 闸门在最外层，用历史记录预热：ACK 丢失导致的重发不会再写一遍剪贴板（ARCHITECTURE §4.1）。
-     * 注意顺序不能反 —— 若闸门在 CompositeSink 里面，历史会先被写一次重复记录。
+     * 闸门必须在最外层且用历史预热，顺序不能反（ARCHITECTURE §4.1）：否则 ACK 丢失的重发会重复写剪贴板/历史。
      */
-    private val sink = DuplicateGuardSink(
+    private val guarded = DuplicateGuardSink(
         delegate = CompositeSink(
             sinks = listOf(
-                ClipboardSink(cfg.clipboardMode),
+                clipboard,
                 history,
             ),
             log = log,
@@ -162,6 +167,13 @@ class DesktopApp(private val cfg: Config, private val log: (String) -> Unit = {}
         seenIds = history.entries().map { it.id },
         log = log,
     )
+
+    /** [guarded] 外包一层只为在落地成功时喊一声 [onLanded]，业务仍全在闸门里面。 */
+    private val sink = object : Sink by guarded {
+        override fun deliver(envelope: Envelope): LandResult = guarded.deliver(envelope).also { result ->
+            if (result.ok) onLanded(envelope.seq)
+        }
+    }
 
     private val server = BridgeServer(
         bindAddress = InetSocketAddress(cfg.listenHost, cfg.listenPort),
@@ -173,10 +185,7 @@ class DesktopApp(private val cfg: Config, private val log: (String) -> Unit = {}
 
     private var beacon: UdpBeacon? = null
 
-    /**
-     * 当前生效的配对密钥。可被界面「刷新密钥」运行中更换：
-     * 换掉的同时落盘，重启后仍是新密钥；不刷新则一直保持启动时的那把。
-     */
+    /** 当前生效的配对密钥，可被界面「刷新密钥」运行中更换（换掉同时落盘，重启后仍生效）。 */
     @Volatile
     private var pairingKey: String = cfg.pairingKey
 
@@ -189,13 +198,15 @@ class DesktopApp(private val cfg: Config, private val log: (String) -> Unit = {}
         return newKey
     }
 
+    /** 界面点历史条目：把这条重新写回剪贴板（剪贴板被别处覆盖后的兜底）。 */
+    fun copyToClipboard(envelope: Envelope): Boolean = clipboard.deliver(envelope).ok
+
     @Volatile
     private var startedAt: Long = 0L
 
     /**
-     * 启动监听与信标。返回启动结果 —— **绑定失败必须让上层看见**：
-     * `WebSocketServer.start()` 只会在 onError 里回调，不主动报错，
-     * 若这里吞掉，用户会得到一个「窗口开着却永远不监听」的实例（进度 10-20 A.1）。
+     * 启动监听与信标。**绑定失败必须让上层看见**：`WebSocketServer.start()` 只在 onError 回调、
+     * 不主动报错，吞掉会得到「窗口开着却永远不监听」的实例（进度 10-20 A.1）。
      */
     fun start(): StartOutcome {
         server.start()
@@ -238,28 +249,20 @@ class DesktopApp(private val cfg: Config, private val log: (String) -> Unit = {}
 
     private fun listenLabel(): String = "${cfg.listenHost}:${cfg.listenPort}${cfg.path}"
 
-    /**
-     * 信标只带定位所需的最少信息，不带任何短信内容。
-     *
-     * 走 [Beacon] 序列化而不是字符串拼接 —— path 或主机名里出现引号时，
-     * 拼接会产出畸形 JSON，接收端解析失败且很难排查。
-     */
+    /** 信标只带定位所需的最少信息，不带短信内容。必须走 [Beacon] 序列化：手工拼 JSON 遇引号会产出畸形载荷。 */
     private fun beaconPayload(): String = Beacon.encode(
         Beacon(
             app = ProtocolDefaults.APP_ID,
             host = cfg.listenHost,
             port = cfg.listenPort,
             path = cfg.path,
-        )
+        ),
     )
 
     private companion object {
         const val STOP_TIMEOUT_MS = 2_000
 
-        /**
-         * 等待监听就绪的上限。正常路径下 onStart / onError 都是毫秒级返回，
-         * 这个值只是「卡死」兜底 —— 必须留足余量，否则慢启动会被误判成绑定失败而拒启动。
-         */
+        /** 等待监听就绪的上限，只是「卡死」兜底；须留足余量，否则慢启动会被误判成绑定失败。 */
         const val BIND_TIMEOUT_MS = 10_000L
 
         const val HISTORY_PREVIEW = 50
@@ -273,10 +276,8 @@ sealed interface StartOutcome {
 }
 
 /**
- * 进程级单实例锁：用独占文件锁实现，第二个实例拿不到锁。
- *
- * 锁与密钥/历史同目录；进程退出时系统会自动释放，所以不需要显式清理文件。
- * 锁文件不可用时由上层决定如何兜底（端口绑定本身是第二道防线）。
+ * 进程级单实例锁（独占文件锁）。进程退出时系统自动释放，无需清理文件；
+ * 锁文件不可用时由上层兜底，端口绑定本身是第二道防线。
  */
 class InstanceLock private constructor(
     private val channel: FileChannel,

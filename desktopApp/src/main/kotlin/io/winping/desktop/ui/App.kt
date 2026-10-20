@@ -1,5 +1,6 @@
 package io.winping.desktop.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,23 +26,22 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import io.winping.core.Envelope
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * 桌面端状态窗口。
- *
- * UI 约定见 ARCHITECTURE.md §9：全部用 Material 3 组件拼装，不写自定义样式、
- * 不套 WebView，图标一律取自 Material Icons，禁止用 emoji 充当图标。
- * 文案统一走 [Strings]，不在 Composable 里散落字面量。
- *
- * 窗口基本只读：配置仍走命令行/环境变量。唯一的运行时可变项是配对密钥 ——
- * 「刷新密钥」换掉后立即落盘并对新连接生效，不点则保持不变（见 [onRefreshKey]）。
+ * 桌面端状态窗口的 UI 状态；窗口基本只读，配置走命令行/环境变量，唯一运行时可变项是配对密钥（[onRefreshKey]）。
+ * UI 约定见 ARCHITECTURE.md §9：Material 3 组件拼装、图标取 Material Icons、文案统一走 [Strings]。
  */
 data class UiState(
     val status: String,
@@ -51,7 +51,17 @@ data class UiState(
 )
 
 @Composable
-fun App(state: UiState, onRefresh: () -> Unit, onRefreshKey: () -> Unit) {
+fun App(
+    state: UiState,
+    autoStartEnabled: Boolean,
+    onToggleAutoStart: (Boolean) -> Unit,
+    trayResident: Boolean,
+    onToggleTrayResident: (Boolean) -> Unit,
+    onRefresh: () -> Unit,
+    onRefreshKey: () -> Unit,
+    onRecopy: (Envelope) -> Unit,
+) {
+    val timeFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
     Scaffold { padding ->
         Column(
             modifier = Modifier
@@ -94,6 +104,42 @@ fun App(state: UiState, onRefresh: () -> Unit, onRefreshKey: () -> Unit) {
                             Text(Strings.ACTION_REFRESH_KEY)
                         }
                     }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                Strings.LABEL_AUTO_START,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Text(
+                                Strings.LABEL_AUTO_START_HINT,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                        Switch(checked = autoStartEnabled, onCheckedChange = onToggleAutoStart)
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                Strings.LABEL_TRAY_RESIDENT,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Text(
+                                Strings.LABEL_TRAY_RESIDENT_HINT,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                        Switch(checked = trayResident, onCheckedChange = onToggleTrayResident)
+                    }
                 }
             }
 
@@ -129,6 +175,11 @@ fun App(state: UiState, onRefresh: () -> Unit, onRefreshKey: () -> Unit) {
                     )
                 }
             } else {
+                Text(
+                    Strings.TIP_CLICK_TO_COPY,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.outline,
+                )
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -139,11 +190,16 @@ fun App(state: UiState, onRefresh: () -> Unit, onRefreshKey: () -> Unit) {
                                 Text(Strings.historyItem(entry.seq, entry.from))
                             },
                             supportingContent = {
-                                Text(entry.code?.takeIf { it.isNotBlank() } ?: entry.body)
+                                Text(
+                                    "${timeFormat.format(Date(entry.sentAt))}  " +
+                                        (entry.code?.takeIf { it.isNotBlank() } ?: entry.body),
+                                )
                             },
                             leadingContent = {
                                 Icon(Icons.Outlined.Email, contentDescription = null)
                             },
+                            // 点条目 = 把这条重新写回剪贴板：剪贴板被别处覆盖后的兜底。
+                            modifier = Modifier.clickable { onRecopy(entry) },
                         )
                         HorizontalDivider()
                     }

@@ -32,26 +32,27 @@ import io.winping.desktop.sink.HistorySink
 import io.winping.desktop.ui.App
 import io.winping.desktop.ui.Strings
 import kotlinx.coroutines.delay
+import java.awt.CheckboxMenuItem
+import java.awt.Color
+import java.awt.MenuItem
+import java.awt.PopupMenu
+import java.awt.SystemTray
+import java.awt.TrayIcon
+import java.awt.event.ItemEvent
+import java.awt.image.BufferedImage
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import kotlin.system.exitProcess
 
 /**
- * WinPing 桌面端入口。
- *
- * 它是无状态落地端（ADR-001）：收信封 → 写剪贴板 + 历史 → 回 ACK，
- * 不做验证码提取、不判重、不排序 —— 那些都在手机端完成。
- *
- * 启动即显示状态窗口；窗口只是观察者，配置仍走命令行/环境变量。
- *
- * 启动前置：先取单实例锁，再等监听就绪。任一失败都用窗口明确告知并退出，
- * 避免出现「窗口开着却永远不监听」的假象（见进度 10-20 A.1/A.2）。
+ * WinPing 桌面端入口：无状态落地端（ADR-001），收信封 → 写剪贴板 + 历史 → 回 ACK。
+ * 启动前置：先取单实例锁，再等监听就绪；任一失败都用窗口告知并退出，避免「窗口开着却永不监听」。
  */
 fun main(args: Array<String>) {
     val options = parseArgs(args)
 
     // 密钥优先级：命令行 > 环境变量 > 已落盘（没有就首次生成）。
-    // 显式给的也会落盘，避免「-key 调试完、改双击就配不上手机」（进度 10-20 §九#6）；
-    // 最后一档是为了「双击 exe 就能用」—— 没有它，缺参数时会静默退出、界面都看不到。
+    // 显式给的也落盘，避免「-key 调试完、改双击就配不上手机」（进度 10-20 §九#6）。
     val pairingKey = Config.resolvePairingKey(options[OPT_KEY] ?: System.getenv(ENV_KEY))
 
     val cfg = Config(
@@ -59,8 +60,7 @@ fun main(args: Array<String>) {
         listenPort = options.int(OPT_PORT, ProtocolDefaults.PORT),
         path = options[OPT_PATH] ?: ProtocolDefaults.PATH,
         pairingKey = pairingKey,
-        // 统一用协议值（CODE / MESSAGE），命令行大小写不敏感，
-        // 避免"CLI 一套词、协议一套词"两份字面量。
+        // 统一用协议值（CODE / MESSAGE），命令行大小写不敏感。
         clipboardMode = resolveClipboardMode(options[OPT_CLIPBOARD]),
         historyPath = options[OPT_HISTORY] ?: Config.defaultHistoryPath(),
         historyLimit = options.int(OPT_HISTORY_LIMIT, HistorySink.DEFAULT_LIMIT),
@@ -68,8 +68,7 @@ fun main(args: Array<String>) {
         beaconPort = options.int(OPT_BEACON_PORT, ProtocolDefaults.BEACON_PORT),
     )
 
-    // 单实例保护：拿不到锁说明已有实例在运行，直接退出（否则会出现
-    // 「两个窗口、只有一个在监听」的假象 —— 进度 10-20 A.1/A.2）。
+    // 单实例锁必须先于端口绑定：拿不到锁说明已有实例在运行，直接退出。
     val lockResult = acquireLock()
     if (lockResult is LockResult.Duplicate) {
         println("winping: 检测到已有实例在运行，本次启动退出")
@@ -78,23 +77,58 @@ fun main(args: Array<String>) {
     }
     val instanceLock = (lockResult as? LockResult.Held)?.lock
 
-    // 绑定失败不再直接退出：弹窗让用户输入一个可用的新端口，用它重启（进度 10-20 §六.A.1 的后续改进）。
-    // 单实例锁全程持有，直到真正退出才释放。
-    //
-    // 重试循环放在 Compose 之外：application{} 的事件循环在「窗口数为 0」时就会结束
-    //（Compose 1.7），启动/换端口的空窗期会误触发退出，所以循环必须由 main 自己驱动；
-    // 弹窗轮次用 application(exitProcessOnExit = false)，关窗只结束那一轮循环、不杀进程。
+    // 绑定失败不直接退出：弹窗让用户输入可用新端口并用它重启；单实例锁全程持有到真正退出。
+    // 重试循环必须由 main 自己驱动：application{} 的事件循环在「窗口数为 0」时就会结束（Compose 1.7），
+    // 启动/换端口的空窗期会误触发退出；弹窗轮次用 exitProcessOnExit = false，关窗只结束那一轮循环、不杀进程。
+    // 落地事件打点 + 托盘提示：码一到就刷新界面、弹气泡，不等轮询。
+    val landedTick = mutableStateOf(0)
+    // 关窗隐藏到托盘后窗口只是不可见（不销毁），常驻靠的就是这面状态。
+    val windowVisible = mutableStateOf(true)
+    val autoStart = AutoStart { message -> println("winping: $message") }
+    val autoStartEnabled = mutableStateOf(autoStart.isEnabled())
+    val setAutoStart: (Boolean) -> Unit = { enabled ->
+        autoStart.setEnabled(enabled)
+        autoStartEnabled.value = autoStart.isEnabled()
+    }
+    // 托盘常驻偏好（落盘）：开 = 关窗隐藏到托盘；关 = 点 X 彻底退出，且不建托盘图标。
+    val trayResident = mutableStateOf(Config.loadTrayResident())
+    var exitTarget: DesktopApp? = null
+    val tray = TrayNotifier(
+        log = { message -> println("winping: $message") },
+        isAutoStartEnabled = { autoStartEnabled.value },
+        onShowWindow = { windowVisible.value = true },
+        onToggleAutoStart = setAutoStart,
+        onExit = {
+            exitTarget?.stop()
+            instanceLock?.release()
+            exitProcess(0)
+        },
+    )
+    val setTrayResident: (Boolean) -> Unit = { enabled ->
+        Config.saveTrayResident(enabled)
+        trayResident.value = enabled
+        // 关掉常驻就把图标一并摘了：设置说不要托盘，托盘里就不该有它。
+        if (!enabled) tray.removeIcon()
+    }
+
     var activeCfg = cfg
     var daemon: DesktopApp? = null
     while (daemon == null) {
-        val candidate = DesktopApp(activeCfg) { message -> println("winping: $message") }
+        val candidate = DesktopApp(
+            cfg = activeCfg,
+            log = { message -> println("winping: $message") },
+            onLanded = { seq ->
+                landedTick.value++
+                // 常驻关 = 不要托盘图标，气泡自然也不弹（气泡要挂图标才显示）。
+                if (trayResident.value) tray.notifyLanded(seq)
+            },
+        )
         when (val outcome = candidate.start()) {
             is StartOutcome.Ready -> daemon = candidate
             is StartOutcome.BindFailed -> {
                 candidate.stop()
                 val newPort = promptNewPort(listenAddress(activeCfg), outcome.reason)
                 if (newPort == null) {
-                    // 用户选择退出（「不用了，退出」或直接关窗）
                     instanceLock?.release()
                     return
                 }
@@ -103,11 +137,15 @@ fun main(args: Array<String>) {
         }
     }
     val startedDaemon = daemon
+    exitTarget = startedDaemon
 
     application {
         var state by remember { mutableStateOf(startedDaemon.snapshot()) }
 
-        // 定时刷新状态与历史；UI 是观察者，不驱动业务。
+        // 落地立刻刷新（事件驱动）；轮询只兜底「运行时长」这类走时字段。
+        LaunchedEffect(landedTick.value) {
+            state = startedDaemon.snapshot()
+        }
         LaunchedEffect(Unit) {
             while (true) {
                 state = startedDaemon.snapshot()
@@ -117,20 +155,33 @@ fun main(args: Array<String>) {
 
         Window(
             onCloseRequest = {
-                startedDaemon.stop()
-                exitApplication()
+                if (trayResident.value && SystemTray.isSupported()) {
+                    // 常驻开：关窗 = 隐藏到托盘继续收码，真正退出走托盘菜单。
+                    windowVisible.value = false
+                    tray.notifyHideHint()
+                } else {
+                    // 常驻关（或托盘不可用）：点 X = 彻底退出，别把没有出口的程序留给用户。
+                    startedDaemon.stop()
+                    exitApplication()
+                }
             },
+            visible = windowVisible.value,
             title = "WinPing",
             state = rememberWindowState(width = WINDOW_WIDTH.dp, height = WINDOW_HEIGHT.dp),
         ) {
             MaterialTheme {
                 App(
                     state = state,
+                    autoStartEnabled = autoStartEnabled.value,
+                    onToggleAutoStart = setAutoStart,
+                    trayResident = trayResident.value,
+                    onToggleTrayResident = setTrayResident,
                     onRefresh = { state = startedDaemon.snapshot() },
                     onRefreshKey = {
                         startedDaemon.refreshPairingKey()
                         state = startedDaemon.snapshot()
                     },
+                    onRecopy = { startedDaemon.copyToClipboard(it) },
                 )
             }
         }
@@ -140,14 +191,9 @@ fun main(args: Array<String>) {
 }
 
 /**
- * 端口被占用时的交互式处理：让用户输入新端口，校验有效且未被占用后才返回。
- *
- * 返回 null 表示用户放弃（「不用了，退出」或直接关窗），上层据此退出进程。
- *
- * 每次弹窗是一轮独立的 `application(exitProcessOnExit = false)`：关窗只结束本轮
- * 事件循环、把控制权还给 [main] 的重试循环，**不终止进程**。默认的
- * `exitProcessOnExit = true` 会在窗口全关时 `exitProcess(0)` —— 那正是第一版
- * 「点重启就闪退」的根因；而 Swing 对话框在 skiko 环境下内容区黑屏，也不可用。
+ * 端口被占用时的交互式处理：让用户输入新端口，校验有效且未被占用后才返回；null 表示用户放弃。
+ * 每次弹窗是一轮独立的 `application(exitProcessOnExit = false)` —— 默认值 true 会在窗口全关时
+ * `exitProcess(0)`，那正是「点重启就闪退」的根因（Swing 对话框在 skiko 下黑屏，也不可用）。
  */
 private fun promptNewPort(failedAddress: String, reason: String): Int? {
     val result = java.util.concurrent.atomic.AtomicReference<Int?>(null)
@@ -225,8 +271,8 @@ private sealed interface LockResult {
 }
 
 /**
- * 取单实例锁。锁文件不可用时**不挡启动**（fail-open）—— 端口绑定本身仍是第二道防线，
- * 不能因为一个文件问题就把用户关在门外（进度 10-20 提到沙箱可能拦 `~/.winping` 写入）。
+ * 取单实例锁。锁文件不可用时**不挡启动**（fail-open）：端口绑定是第二道防线，
+ * 沙箱可能拦 `~/.winping` 写入，不能因一个文件问题把用户关在门外。
  */
 private fun acquireLock(): LockResult = try {
     InstanceLock.acquire(Config.defaultLockPath())
@@ -237,12 +283,7 @@ private fun acquireLock(): LockResult = try {
     LockResult.Unavailable
 }
 
-/**
- * 用界面告知用户启动失败/重复启动。
- *
- * jpackage 的 Windows 启动器是无控制台的 GUI 程序，stderr 无处显示，
- * 所以「为什么没起来」必须走窗口（进度 10-19「双击即用」踩过同一个坑）。
- */
+/** 用界面告知用户启动失败/重复启动：jpackage 的 Windows 启动器无控制台，stderr 无处显示。 */
 private fun showNotice(title: String, body: String) {
     application {
         DialogWindow(
@@ -272,14 +313,13 @@ private fun showNotice(title: String, body: String) {
 
 private fun listenAddress(cfg: Config): String = "${cfg.listenHost}:${cfg.listenPort}${cfg.path}"
 
-private fun resolveClipboardMode(raw: String?): String =
-    when (raw?.uppercase()) {
-        null, "", ClipboardSink.MODE_CODE -> ClipboardSink.MODE_CODE
-        ClipboardSink.MODE_MESSAGE -> ClipboardSink.MODE_MESSAGE
-        else -> throw IllegalArgumentException(
-            "unsupported clipboard mode: $raw (want ${ClipboardSink.MODE_CODE} or ${ClipboardSink.MODE_MESSAGE})"
-        )
-    }
+private fun resolveClipboardMode(raw: String?): String = when (raw?.uppercase()) {
+    null, "", ClipboardSink.MODE_CODE -> ClipboardSink.MODE_CODE
+    ClipboardSink.MODE_MESSAGE -> ClipboardSink.MODE_MESSAGE
+    else -> throw IllegalArgumentException(
+        "unsupported clipboard mode: $raw (want ${ClipboardSink.MODE_CODE} or ${ClipboardSink.MODE_MESSAGE})",
+    )
+}
 
 /** 极简的 `-flag value` 解析，不为此引入命令行库。 */
 private fun parseArgs(args: Array<String>): Map<String, String> {
@@ -297,8 +337,7 @@ private fun parseArgs(args: Array<String>): Map<String, String> {
     return result
 }
 
-private fun Map<String, String>.int(name: String, default: Int): Int =
-    this[name]?.toIntOrNull() ?: default
+private fun Map<String, String>.int(name: String, default: Int): Int = this[name]?.toIntOrNull() ?: default
 
 // ─── 命令行与环境变量的名字，只此一份 ─────────────────
 private const val OPT_HOST = "host"
@@ -317,3 +356,131 @@ private const val REFRESH_INTERVAL_MS = 2_000L
 
 private const val WINDOW_WIDTH = 520
 private const val WINDOW_HEIGHT = 680
+
+/**
+ * 系统托盘：常驻入口 + 落地气泡。关窗隐藏后靠它回到主窗口 / 真正退出。
+ *
+ * 占用只有一枚托盘图标 —— 无常驻线程、无定时器；弹气泡只在落地那一刻。
+ * 环境不支持托盘（远程桌面 / 精简系统）时静默降级，不影响收码主链路。
+ */
+private class TrayNotifier(
+    private val log: (String) -> Unit,
+    private val isAutoStartEnabled: () -> Boolean,
+    private val onShowWindow: () -> Unit,
+    private val onToggleAutoStart: (Boolean) -> Unit,
+    private val onExit: () -> Unit,
+) {
+    private var icon: TrayIcon? = null
+    private var hideHintShown = false
+
+    fun notifyLanded(seq: Long) {
+        show(Strings.NOTIFY_LANDED_TITLE, Strings.notifyLanded(seq))
+    }
+
+    /** 首次关窗时提醒一句去向，免得用户以为程序退出了。 */
+    fun notifyHideHint() {
+        if (hideHintShown) return
+        hideHintShown = true
+        show(Strings.NOTIFY_HIDE_HINT_TITLE, Strings.NOTIFY_HIDE_HINT_BODY)
+    }
+
+    private fun show(title: String, text: String) {
+        runCatching {
+            val trayIcon = icon ?: createIcon() ?: return
+            trayIcon.displayMessage(title, text, TrayIcon.MessageType.INFO)
+        }.onFailure { log("ui/tray: ${it.message}") }
+    }
+
+    private fun createIcon(): TrayIcon? {
+        if (!SystemTray.isSupported()) return null
+        return runCatching {
+            val menu = PopupMenu()
+            val showItem = MenuItem(Strings.TRAY_SHOW_WINDOW)
+            val autoStartItem = CheckboxMenuItem(Strings.TRAY_AUTO_START).apply {
+                state = isAutoStartEnabled()
+            }
+            val exitItem = MenuItem(Strings.TRAY_EXIT)
+            showItem.addActionListener { onShowWindow() }
+            autoStartItem.addItemListener { event ->
+                onToggleAutoStart(event.stateChange == ItemEvent.SELECTED)
+            }
+            // 移除图标再退：托盘不支持时 onExit 里没有可移除的图标，先收干净。
+            exitItem.addActionListener {
+                removeIcon()
+                onExit()
+            }
+            menu.add(showItem)
+            menu.add(autoStartItem)
+            menu.addSeparator()
+            menu.add(exitItem)
+
+            TrayIcon(drawEnvelopeIcon(), "WinPing", menu).also {
+                it.isImageAutoSize = true
+                // 左键单击 = 显示主窗口，与菜单首项一致。
+                it.addActionListener { onShowWindow() }
+                SystemTray.getSystemTray().add(it)
+                icon = it
+            }
+        }.onFailure { log("ui/tray: ${it.message}") }.getOrNull()
+    }
+
+    fun removeIcon() {
+        runCatching {
+            icon?.let { SystemTray.getSystemTray().remove(it) }
+            icon = null
+        }
+    }
+
+    /** 程序画一枚信封小图标，不引入图片资源。 */
+    private fun drawEnvelopeIcon(): BufferedImage {
+        val img = BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB)
+        val g = img.createGraphics()
+        g.color = Color(0x29, 0x62, 0xFF)
+        g.fillRoundRect(1, 3, 14, 10, 4, 4)
+        g.color = Color.WHITE
+        g.drawLine(2, 5, 8, 9)
+        g.drawLine(14, 5, 8, 9)
+        g.dispose()
+        return img
+    }
+}
+
+/**
+ * 开机自启动：写当前用户的注册表 Run 键（HKCU\...\Run），只影响本用户、不需要管理员。
+ * 只对打包后的 WinPing.exe 有意义 —— `jpackage.app-path` 就是启动器路径。
+ */
+private class AutoStart(private val log: (String) -> Unit) {
+
+    private val exePath: String? = System.getProperty("jpackage.app-path")
+
+    fun isEnabled(): Boolean = runCatching {
+        ProcessBuilder("reg", "query", KEY, "/v", ENTRY_NAME).start().waitFor() == 0
+    }.getOrDefault(false)
+
+    fun setEnabled(enabled: Boolean) {
+        val path = exePath
+        if (path == null) {
+            log("autostart: 开机自启只支持打包后的 WinPing.exe（jpackage.app-path 缺失）")
+            return
+        }
+        runCatching {
+            // /d 的值带引号落进 Run 键：路径含空格时才能原样启动。
+            val cmd = if (enabled) {
+                listOf("reg", "add", KEY, "/v", ENTRY_NAME, "/d", "\"$path\"", "/f")
+            } else {
+                listOf("reg", "delete", KEY, "/v", ENTRY_NAME, "/f")
+            }
+            val ok = ProcessBuilder(cmd).start().waitFor() == 0
+            log("autostart: " + when {
+                !ok -> "reg 命令失败"
+                enabled -> "已开启（$path）"
+                else -> "已关闭"
+            })
+        }.onFailure { log("autostart: ${it.message}") }
+    }
+
+    private companion object {
+        const val KEY = """HKCU\Software\Microsoft\Windows\CurrentVersion\Run"""
+        const val ENTRY_NAME = "WinPing"
+    }
+}
