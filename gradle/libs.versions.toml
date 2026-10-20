@@ -17,6 +17,7 @@ okhttp = "4.12.0"
 androidxCoreKtx = "1.13.1"
 androidxActivityCompose = "1.9.2"
 javaWebsocket = "1.5.7"
+ktlintGradle = "12.1.2"
 # 本机只装了 build-tools 35.0.0，显式指定可避免 AGP 去下载 34.0.0。
 # 这是**本机环境约束**，不是项目选型 —— 换机器时可能要改（见审查 R-05 剩余项）。
 buildTools = "35.0.0"
@@ -50,3 +51,5 @@ kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 compose = { id = "org.jetbrains.compose", version.ref = "compose" }
+# 构建期静态检查（不进运行时产物，不受 ADR-003 约束）：把代码风格固化成可执行检查
+ktlint = { id = "org.jlleitschuh.gradle.ktlint", version.ref = "ktlintGradle" }

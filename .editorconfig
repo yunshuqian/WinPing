@@ -1,0 +1,22 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{kt,kts}]
+# 与 gradle.properties 的 kotlin.code.style=official（IntelliJ IDEA 风格）一致，
+# 不用 ktlint_official 的额外包装规则（multiline-expression-wrapping 等），避免为风格重排全仓代码
+ktlint_code_style = intellij_idea
+max_line_length = 140
+# 测试方法名（反引号描述式命名）与 Compose 可组合函数（PascalCase）不受驼峰命名约束
+ktlint_function_naming_ignore_when_annotated_with = Test,Composable
+# function-signature 强制单行签名/特定换行，与本项目多行参数表的写法冲突
+ktlint_standard_function-signature = disabled
+
+[*.{json,yml,yaml,xml}]
+indent_size = 2

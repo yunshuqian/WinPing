@@ -8,4 +8,10 @@ plugins {
     alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.kotlin.compose) apply false
     alias(libs.plugins.compose) apply false
+    alias(libs.plugins.ktlint) apply false
+}
+
+// 代码风格固化：三个模块统一跑 ktlint，规则见 .editorconfig
+subprojects {
+    apply(plugin = "org.jlleitschuh.gradle.ktlint")
 }
