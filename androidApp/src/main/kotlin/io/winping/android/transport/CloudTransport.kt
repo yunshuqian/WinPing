@@ -23,6 +23,9 @@ class CloudTransport(
 
     override val name: String = "cloud"
 
+    /** 走的是云，不是局域网 —— 这个值直接写进 `Envelope.route`，不再由别处猜。 */
+    override val route: String = Envelope.ROUTE_CLOUD
+
     override suspend fun connect() {
         throw UnsupportedOperationException(
             "cloud transport not implemented yet — implement $endpoint for device $deviceId; " +

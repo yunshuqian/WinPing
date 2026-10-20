@@ -1,6 +1,8 @@
 package io.winping.android.transport
 
+import android.util.Log
 import io.winping.core.Envelope
+import io.winping.core.ProtocolDefaults
 import io.winping.core.SendResult
 import io.winping.core.Transport
 import io.winping.protocol.Frame
@@ -30,6 +32,8 @@ class WebSocketTransport(
 
     override val name: String = "lan-websocket"
 
+    override val route: String = Envelope.ROUTE_LAN
+
     private val client = OkHttpClient.Builder()
         .pingInterval(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -46,12 +50,25 @@ class WebSocketTransport(
     @Volatile
     private var authResult: CompletableDeferred<Boolean> = CompletableDeferred()
 
+    /**
+     * 连接代数，每次[connect] 自增。
+     *
+     * 用来判定「这个回调属于当前连接吗」：旧 socket 的回调可能在途，
+     * 它们会去 complete 新连接的 [authResult]，把鉴权结果算错（见审查 R-16）。
+     */
+    @Volatile
+    private var generation: Int = 0
+
     private val pendingAcks = ConcurrentHashMap<String, CompletableDeferred<Ack>>()
 
     override suspend fun connect() {
+        // 先关掉旧连接再建新的：不 close 的话，上一个 socket 的回调仍在途，
+        // 会和新连接的鉴权结果混在一起。
+        close()
+
         authResult = CompletableDeferred()
         val request = Request.Builder().url(url).build()
-        socket = client.newWebSocket(request, Listener())
+        socket = client.newWebSocket(request, Listener(++generation))
 
         val ok = withTimeoutOrNull(AUTH_TIMEOUT_MS) { authResult.await() } ?: false
         if (!ok) {
@@ -93,6 +110,9 @@ class WebSocketTransport(
     }
 
     private fun failPending(reason: String) {
+        if (pendingAcks.isNotEmpty()) {
+            Log.i(TAG, "failPending: $reason（${pendingAcks.size} 条待 ACK）")
+        }
         for (id in pendingAcks.keys.toList()) {
             // 以"未落地"收尾，调用方会留在队列里重试。
             // 不能用 cancel()：那会让 await() 抛 CancellationException 并掀翻调用方协程。
@@ -103,23 +123,39 @@ class WebSocketTransport(
         }
     }
 
-    private inner class Listener : WebSocketListener() {
+    private inner class Listener(private val gen: Int) : WebSocketListener() {
+
+        /** 代数对不上就说明这是上一个连接的回调，一律丢弃（见审查 R-16）。 */
+        private fun stale(): Boolean = gen != generation
+
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (stale()) return
             open.set(true)
             webSocket.send(Protocol.encode(Frame.Auth(key = pairingKey, deviceId = deviceId)))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-            val frame = runCatching { Protocol.decode(text) }.getOrNull() ?: return
+            if (stale()) return
+            val frame = runCatching { Protocol.decode(text) }.getOrElse { cause ->
+                // 以前是 `getOrNull() ?: return` —— 解码错误全被吞掉，
+                // 现场就是「连接建立了、对端却不认」，查不出任何原因（见审查 R-12）。
+                // 只记帧长，绝不记正文：正文里有验证码原文。
+                Log.w(TAG, "drop undecodable frame (${text.length}ch): ${cause.message}")
+                return
+            }
             when (frame) {
                 is Frame.AuthOk -> authResult.complete(true)
-                is Frame.AuthErr -> authResult.complete(false)
+                is Frame.AuthErr -> {
+                    Log.w(TAG, "pairing rejected: ${frame.reason}")
+                    authResult.complete(false)
+                }
                 is Frame.Ack -> {
                     pendingAcks.remove(frame.id)
                         ?.complete(Ack(stored = frame.stored, mode = frame.mode))
                 }
-                is Frame.Ping -> webSocket.send(Protocol.encode(Frame.Pong(frame.at)))
-                else -> Unit
+                // 未知帧类型忽略以保证向前兼容，但记一笔：
+                // 两端协议对不上时，这里就是唯一的线索。
+                else -> Log.i(TAG, "ignore unsupported frame: ${frame::class.simpleName}")
             }
         }
 
@@ -128,17 +164,22 @@ class WebSocketTransport(
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (stale()) return
             open.set(false)
             failPending("connection closed: $reason")
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (stale()) return
             open.set(false)
             failPending("connection failed: ${t.message.orEmpty()}")
         }
     }
 
     private companion object {
+        /** 与通知监听来源、前台服务共用同一份 TAG（见审查 R-25）。 */
+        const val TAG = ProtocolDefaults.LOG_TAG
+
         const val AUTH_TIMEOUT_MS = 10_000L
         const val ACK_TIMEOUT_MS = 8_000L
         const val CLOSE_NORMAL = 1000

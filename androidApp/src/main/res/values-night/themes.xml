@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      暗色下的同名覆盖：不给这份的话，暗色模式启动时会先闪一帧平台亮色再切到 Compose 主题（见审查 R-22）。
+      背景色与 Material 3 暗色的 surface 对齐。
+    -->
+    <color name="window_background">#1C1B1F</color>
+
+    <style name="Theme.WinPing" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
+</resources>

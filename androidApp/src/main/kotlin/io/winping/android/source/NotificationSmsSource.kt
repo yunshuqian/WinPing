@@ -6,6 +6,7 @@ import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import io.winping.core.ProtocolDefaults
 import io.winping.core.RawSms
 import io.winping.core.SmsSource
 
@@ -17,17 +18,23 @@ import io.winping.core.SmsSource
  * ——所以 [SmsBroadcastSource] 与 [InboxPollSource] 都拿不到。
  * 但验证码会完整出现在短信应用的通知里，这里从通知文本取正文。
  *
- * 事件由 [WinPingNotificationListener] 转进来；没挂消费者时直接丢弃。
+ * 事件由 [WinPingNotificationListener] 转进来；没挂消费者时先缓存，等 [start] 时补投。
  */
 class NotificationSmsSource(private val context: Context) : SmsSource {
 
     override val name: String = "notification-listener"
 
     override fun start(onMessage: (RawSms) -> Unit) {
-        startedAt = System.currentTimeMillis()
-        // 只认默认短信应用的通知，包名在运行时解析，不写死具体 ROM 的包名
+        // 只刷新包名，**绝不重置时间窗**。
+        // `onStartCommand` 每次「保存并启动」都会重跑 startSources()，老实现每次都把起点刷成 now，
+        // 恰好在那一刻发布的新通知会被 `postTime < startedAt` 判成 stale 丢掉（见审查 R-18②）。
         smsPackage = Telephony.Sms.getDefaultSmsPackage(context).orEmpty()
+
+        // 重入保护：与另外两个来源一致，重复 start 只刷新包名（见审查 R-18②）。
+        if (relay != null) return
+
         relay = onMessage
+        drainBuffered(onMessage)
     }
 
     override fun stop() {
@@ -36,27 +43,55 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
 
     internal companion object {
 
-        // 统一用 "WinPing"：release 包会被 R8 抹掉 Log.d，所以诊断信息一律 Log.i
-        private const val TAG = "WinPing"
+        /** 与前台服务、传输共用同一份 TAG（见审查 R-25）。 */
+        private const val TAG = ProtocolDefaults.LOG_TAG
+
+        /** 无消费者时的缓冲上限。够顶到前台服务起来即可，不做持久化。 */
+        private const val BUFFER_CAPACITY = 32
 
         @Volatile private var smsPackage: String = ""
-        @Volatile private var startedAt: Long = 0
+
+        /**
+         * 时间窗起点 = **通知监听器连上的时刻**，而不是来源开始消费的时刻。
+         *
+         * `onListenerConnected` 时系统会把存量通知重放一遍，重放的都是旧 `postTime`，必须挡掉；
+         * 以监听器连上的时刻为界，这个判定就与「前台服务何时启动」解耦了（见审查 R-18②）。
+         */
+        @Volatile private var windowStart: Long = 0
+
         @Volatile private var relay: ((RawSms) -> Unit)? = null
+
+        private val buffered = ArrayDeque<RawSms>()
+        private val bufferLock = Any()
+
+        /** 由 [WinPingNotificationListener.onListenerConnected] 调用。 */
+        fun onListenerConnected(defaultSmsPackage: String) {
+            if (defaultSmsPackage.isNotBlank()) smsPackage = defaultSmsPackage
+            windowStart = System.currentTimeMillis()
+            Log.i(TAG, "notification listener connected (pkg=$smsPackage), replay window starts now")
+        }
+
+        fun onListenerDisconnected() {
+            // 时间窗**不清零**：清零会让「断开期间到达、随后被重放」的通知又变成新鲜消息。
+            Log.i(TAG, "notification listener disconnected")
+        }
+
+        private fun drainBuffered(consumer: (RawSms) -> Unit) {
+            val pending = synchronized(bufferLock) {
+                buffered.toList().also { buffered.clear() }
+            }
+            if (pending.isEmpty()) return
+            Log.i(TAG, "sms notification buffer flushed: ${pending.size} 条待补投")
+            pending.forEach(consumer)
+        }
 
         /** 由 [WinPingNotificationListener] 调用。 */
         fun dispatch(sbn: StatusBarNotification) {
             // 非短信应用的通知直接放过，连日志都不打，免得刷屏
             if (sbn.packageName != smsPackage) return
 
-            Log.i(TAG, "sms notification: postTime=${sbn.postTime} startedAt=$startedAt")
-            val consumer = relay
-            if (consumer == null) {
-                Log.i(TAG, "sms notification ignored: no consumer")
-                return
-            }
-            // 刚连上时系统会把存量通知重放一遍，按发布时间挡掉，避免把旧验证码再发一次
-            if (sbn.postTime < startedAt) {
-                Log.i(TAG, "sms notification ignored: stale")
+            if (sbn.postTime < windowStart) {
+                Log.i(TAG, "sms notification dropped: stale")
                 return
             }
 
@@ -66,18 +101,29 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
                 extras.getCharSequence(Notification.EXTRA_TEXT),
             ).mapNotNull { it?.toString() }.firstOrNull { it.isNotBlank() }
             if (body == null) {
-                Log.i(TAG, "sms notification ignored: no text")
+                Log.i(TAG, "sms notification dropped: empty text")
+                return
+            }
+
+            val raw = RawSms(
+                from = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
+                body = body,
+                receivedAt = sbn.postTime,
+            )
+
+            val consumer = relay
+            if (consumer == null) {
+                // 前台服务没在跑（被系统回收 / 用户还没点启动）时不要直接丢：
+                // 缓存起来等 start() 补投，日志用独立字样与其它两种丢弃区分开（见审查 R-18③）。
+                synchronized(bufferLock) {
+                    while (buffered.size >= BUFFER_CAPACITY) buffered.removeFirst()
+                    buffered.addLast(raw)
+                    Log.i(TAG, "sms notification buffered: no consumer yet (${buffered.size}/$BUFFER_CAPACITY)")
+                }
                 return
             }
             Log.i(TAG, "sms notification accepted")
-
-            consumer(
-                RawSms(
-                    from = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
-                    body = body,
-                    receivedAt = sbn.postTime,
-                )
-            )
+            consumer(raw)
         }
     }
 }
@@ -88,11 +134,13 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
 class WinPingNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
-        Log.i("WinPing", "notification listener connected (pkg=${Telephony.Sms.getDefaultSmsPackage(this)})")
+        NotificationSmsSource.onListenerConnected(
+            Telephony.Sms.getDefaultSmsPackage(this).orEmpty()
+        )
     }
 
     override fun onListenerDisconnected() {
-        Log.i("WinPing", "notification listener disconnected")
+        NotificationSmsSource.onListenerDisconnected()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {

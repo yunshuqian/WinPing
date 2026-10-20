@@ -12,8 +12,26 @@
     <string name="action_hide_key">隐藏密钥</string>
 
     <string name="action_save_and_start">保存并启动同步</string>
+    <string name="action_discover">自动发现桌面端</string>
+    <string name="action_discovering">正在搜索局域网…</string>
     <string name="action_request_permissions">申请短信权限</string>
     <string name="action_notification_access">授权通知使用权</string>
 
-    <string name="toast_started">同步服务已启动</string>
+    <string name="status_notification_access_ok">通知使用权已授权</string>
+    <string name="status_notification_access_missing">通知使用权未授权：验证码不会同步，请点上方按钮授权</string>
+
+    <string name="status_service_running">同步服务运行中</string>
+    <string name="status_service_stopped">同步服务未运行：点上方「保存并启动同步」</string>
+    <string name="status_transport_ok">已连上桌面端</string>
+    <string name="status_transport_missing">未连上桌面端：验证码会留在队列里，连上后自动补发</string>
+    <string name="status_sms_permission_ok">短信权限已授予</string>
+    <string name="status_sms_permission_missing">短信权限未授予：通知通道仍可用，其它两条来源不可用</string>
+    <string name="status_pending">还有 %1$d 条验证码待发送：连上桌面端后会自动补发；一直不减说明有消息被对端拒绝</string>
+
+    <string name="feedback_discovered">已发现桌面端，地址已自动填入</string>
+    <string name="feedback_discover_none">没有发现桌面端：请确认它与手机在同一局域网，且未用 -beacon false 关闭广播</string>
+    <string name="feedback_permissions_granted">权限已全部授予</string>
+    <string name="feedback_permissions_denied">部分权限被拒绝：可在系统设置里补授</string>
+    <string name="feedback_starting">正在启动同步服务…</string>
+    <string name="feedback_endpoint_not_private">明文 ws:// 只允许连私有地址（10./172.16-31./192.168. 或 localhost）：请填桌面端的局域网 IP</string>
 </resources>

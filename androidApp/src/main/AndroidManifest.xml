@@ -10,10 +10,13 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- 局域网传输是 ws://（明文，见 ADR-002）；targetSdk 28+ 默认禁明文，
-         不开这个属性 OkHttp 会在建 TCP 连接之前就直接拒绝。 -->
+         不开这个属性 OkHttp 会在建 TCP 连接之前就直接拒绝。
+         注意：`network-security-config` 不支持 CIDR（只能写主机名或 IP 字面量），
+         无法用声明式配置把明文开关收窄到局域网网段；因此收窄发生在代码里 ——
+         MainActivity 只放行指向私有 / 回环地址的 ws://（见审查 R-23）。 -->
     <application
         android:label="@string/app_name"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:theme="@style/Theme.WinPing"
         android:allowBackup="false"
         android:usesCleartextTraffic="true">
 

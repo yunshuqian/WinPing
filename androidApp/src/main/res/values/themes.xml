@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      启动窗口主题。只负责「第一帧窗口背景」，一进 setContent 就全部交给 Compose Material 3
+      （见 ARCHITECTURE §9：主题用 MaterialTheme 设计变量，业务组件里不出现色值常量）。
+
+      刻意不继承 AppCompat / Material XML 主题：本工程没有那两个依赖，用平台主题就够。
+      背景色与 Material 3 的 surface 对齐，暗色下由 values-night 覆盖（见审查 R-22）。
+    -->
+    <color name="window_background">#FFFBFE</color>
+
+    <style name="Theme.WinPing" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
+</resources>
