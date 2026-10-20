@@ -1,9 +1,9 @@
 package io.winping.protocol
 
 import io.winping.core.Envelope
+import io.winping.core.WIRE_JSON
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /**
  * 控制帧 —— 手机与桌面之间除业务信封外的所有交互。
@@ -44,22 +44,13 @@ sealed class Frame {
         val mode: String = "",
     ) : Frame()
 
-    @Serializable
-    @SerialName("ping")
-    data class Ping(val at: Long) : Frame()
-
-    @Serializable
-    @SerialName("pong")
-    data class Pong(val at: Long) : Frame()
+    // 这里原本还有 ping / pong 两个控制帧。两端都只实现了「收到就回」，谁都不发起，
+    // 是永不发生的死协议面；保活实际由 OkHttp 的 pingInterval 与 TCP keepalive 承担。
+    // 于是按「要么真做、要么删掉」删掉，避免读者以为存在应用层心跳。
 }
 
 object Protocol {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    fun encode(frame: Frame): String = WIRE_JSON.encodeToString(Frame.serializer(), frame)
 
-    fun encode(frame: Frame): String = json.encodeToString(Frame.serializer(), frame)
-
-    fun decode(raw: String): Frame = json.decodeFromString(Frame.serializer(), raw)
+    fun decode(raw: String): Frame = WIRE_JSON.decodeFromString(Frame.serializer(), raw)
 }
