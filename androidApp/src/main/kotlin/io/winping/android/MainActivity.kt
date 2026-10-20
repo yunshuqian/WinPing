@@ -3,6 +3,7 @@ package io.winping.android
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Sms
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Warning
@@ -65,21 +67,14 @@ import androidx.core.content.ContextCompat
 import io.winping.android.discovery.BeaconDiscovery
 import kotlinx.coroutines.launch
 import java.net.URI
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-/**
- * 只做两件事：申请权限、配置配对信息。
- *
- * UI 约定见 ARCHITECTURE.md §8：
- *  - 全部用 Material 3 组件拼装，不写自定义 CSS / 不套 WebView；
- *  - 图标一律取自 `Icons.Outlined.*`（Material Icons 里不出现其它图标族）。
- */
+/** 配置界面：申请权限、配置配对信息。 */
 class MainActivity : ComponentActivity() {
 
-    /**
-     * 界面显示的都是**事实**，不是「点过哪个按钮」：
-     * 服务状态与传输连通性读自 [SyncService] 发布的 SharedPreferences，
-     * 权限与通知使用权每次都现查（见审查 R-19）。
-     */
+    /** 状态一律读事实（服务发布 + 每次现查），不是「点过哪个按钮」（审查 R-19）。 */
     private val smsPermissionsGranted = mutableStateOf(false)
     private val notificationAccessGranted = mutableStateOf(false)
     private val serviceRunning = mutableStateOf(false)
@@ -88,13 +83,34 @@ class MainActivity : ComponentActivity() {
     /** 队列里还没落地的条数。长期不归零 = 有消息卡住，是 R-13 在界面上的可见信号。 */
     private val pendingCount = mutableStateOf(0)
 
-    /** 配置校验 / 权限申请的一次性反馈文案；null 表示没有要说的。 */
+    /** 最近一次成功送达的时刻（epoch millis）；0 表示还没同步成功过。 */
+    private val lastSyncedAt = mutableStateOf(0L)
+
+    private val prefs by lazy { getSharedPreferences(SyncService.PREFS_NAME, Context.MODE_PRIVATE) }
+
+    /** 服务发布的状态变了就地刷新界面，否则停留在本界面时显示的是过期值。 */
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when (key) {
+            SyncService.KEY_STATE ->
+                serviceRunning.value =
+                    prefs.getString(SyncService.KEY_STATE, null) == SyncService.STATE_RUNNING
+            SyncService.KEY_TRANSPORT_OPEN ->
+                transportConnected.value =
+                    prefs.getBoolean(SyncService.KEY_TRANSPORT_OPEN, false)
+            SyncService.KEY_PENDING ->
+                pendingCount.value =
+                    prefs.getInt(SyncService.KEY_PENDING, 0)
+            SyncService.KEY_LAST_SYNCED ->
+                lastSyncedAt.value =
+                    prefs.getLong(SyncService.KEY_LAST_SYNCED, 0L)
+        }
+    }
+
     private val feedback = mutableStateOf<String?>(null)
 
     private val permissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
+        ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
-        // 以前这里是空 lambda：申请结果既不落地也不展示，界面只有一句「已启动」的假信号。
         if (grants.isEmpty()) return@registerForActivityResult
         smsPermissionsGranted.value = hasSmsPermissions()
         feedback.value = getString(
@@ -102,17 +118,15 @@ class MainActivity : ComponentActivity() {
                 R.string.feedback_permissions_granted
             } else {
                 R.string.feedback_permissions_denied
-            }
+            },
         )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val prefs = getSharedPreferences(SyncService.PREFS_NAME, Context.MODE_PRIVATE)
-
         setContent {
-            // 跟随系统暗色：不这样的话 values-night 的窗口背景会与始终亮色的 Compose 主题对不上（见审查 R-22）。
+            // 必须跟随系统暗色，否则与 values-night 窗口背景对不上（审查 R-22）。
             MaterialTheme(
                 colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme(),
             ) {
@@ -127,6 +141,7 @@ class MainActivity : ComponentActivity() {
                         serviceRunning = serviceRunning.value,
                         transportConnected = transportConnected.value,
                         pendingCount = pendingCount.value,
+                        lastSyncedAt = lastSyncedAt.value,
                         smsPermissionsGranted = smsPermissionsGranted.value,
                         notificationAccessGranted = notificationAccessGranted.value,
                         feedback = feedback.value,
@@ -148,6 +163,10 @@ class MainActivity : ComponentActivity() {
                         },
                         onRequestPermissions = ::requestPermissions,
                         onOpenNotificationAccess = ::openNotificationAccess,
+                        onStopService = {
+                            stopService(Intent(this, SyncService::class.java))
+                            feedback.value = getString(R.string.feedback_stopped)
+                        },
                     )
                 }
             }
@@ -165,7 +184,7 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (wanted.isEmpty()) {
-            // 全都授予过就不弹系统框 —— 但不给反馈的话用户会以为按钮没反应。
+            // 已全授予就不弹系统框，但仍要给反馈，否则像按钮没反应。
             smsPermissionsGranted.value = hasSmsPermissions()
             feedback.value = getString(R.string.feedback_permissions_granted)
             return
@@ -180,37 +199,34 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // 从系统设置 / 服务状态变化后回来都要重算，否则界面会一直显示过期状态。
-        val prefs = getSharedPreferences(SyncService.PREFS_NAME, Context.MODE_PRIVATE)
+        // 回到界面先重算一次，再挂监听让停留期间的变化实时跟上。
         notificationAccessGranted.value = hasNotificationAccess()
         smsPermissionsGranted.value = hasSmsPermissions()
         serviceRunning.value =
             prefs.getString(SyncService.KEY_STATE, null) == SyncService.STATE_RUNNING
         transportConnected.value = prefs.getBoolean(SyncService.KEY_TRANSPORT_OPEN, false)
         pendingCount.value = prefs.getInt(SyncService.KEY_PENDING, 0)
+        lastSyncedAt.value = prefs.getLong(SyncService.KEY_LAST_SYNCED, 0L)
+        prefs.registerOnSharedPreferenceChangeListener(prefsListener)
+    }
+
+    override fun onPause() {
+        prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
+        super.onPause()
     }
 
     /**
-     * 自检通知使用权。该通道失效后取码会**静默停止**，用户无从判断，
-     * 所以这里主动查一次并显示出来（进度 10-20 §六.B.5）。
-     *
-     * 只能查「有没有授权」，查不到「短信应用的通知被关掉」这类运行时才暴露的情形（问题 4）。
+     * 自检通知使用权：该通道失效取码会静默停止。只能查「有没有授权」，
+     * 查不到「短信应用通知被关」这类运行时才暴露的情形（问题 4）。
      */
-    private fun hasNotificationAccess(): Boolean =
-        NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+    private fun hasNotificationAccess(): Boolean = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
 
-    private fun hasSmsPermissions(): Boolean =
-        ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) ==
-            PackageManager.PERMISSION_GRANTED
+    private fun hasSmsPermissions(): Boolean = ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) ==
+        PackageManager.PERMISSION_GRANTED
 
     /**
-     * 明文通道的目标校验。
-     *
-     * `ws://` 是明文（ADR-002 认可局域网明文），所以只允许指向私有 / 回环地址 ——
-     * 平台的 `network-security-config` **不支持 CIDR**（只能写主机名或 IP 字面量），
-     * 无法用声明式配置把明文开关从「全局」收窄到「局域网」，于是这一层在代码里把关。
-     *
-     * `wss://` 与尚未实现的云端 scheme 不在管辖范围内。
+     * 明文目标校验：`ws://` 只允许指向私有 / 回环地址。
+     * `network-security-config` 不支持 CIDR，只能在代码里把关；`wss://` 不受限。
      */
     private fun cleartextTargetAllowed(endpoint: String): Boolean {
         if (endpoint.startsWith("wss://")) return true
@@ -242,12 +258,14 @@ private fun ConfigScreen(
     serviceRunning: Boolean,
     transportConnected: Boolean,
     pendingCount: Int,
+    lastSyncedAt: Long,
     smsPermissionsGranted: Boolean,
     notificationAccessGranted: Boolean,
     feedback: String?,
     onSave: (endpoint: String, pairingKey: String) -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
+    onStopService: () -> Unit,
 ) {
     var endpoint by rememberSaveable { mutableStateOf(initialEndpoint) }
     var pairingKey by rememberSaveable { mutableStateOf(initialPairingKey) }
@@ -255,7 +273,6 @@ private fun ConfigScreen(
 
     val canSave = endpoint.isNotBlank() && pairingKey.isNotBlank()
 
-    // 自动发现完全就地完成：不碰 MainActivity 的生命周期，也不需要常驻监听。
     val scope = rememberCoroutineScope()
     var discovering by remember { mutableStateOf(false) }
     var discoverFeedback by remember { mutableStateOf<String?>(null) }
@@ -293,7 +310,7 @@ private fun ConfigScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // 自动发现：按需监听桌面端的 UDP 信标，收到就把地址填进来（见审查 R-10）。
+            // 自动发现：按需监听桌面端 UDP 信标，收到就填地址（审查 R-10）。
             OutlinedButton(
                 onClick = {
                     discovering = true
@@ -316,8 +333,8 @@ private fun ConfigScreen(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     stringResource(
-                        if (discovering) R.string.action_discovering else R.string.action_discover
-                    )
+                        if (discovering) R.string.action_discovering else R.string.action_discover,
+                    ),
                 )
             }
 
@@ -343,7 +360,7 @@ private fun ConfigScreen(
                                 Icons.Outlined.VisibilityOff
                             },
                             contentDescription = stringResource(
-                                if (keyVisible) R.string.action_hide_key else R.string.action_show_key
+                                if (keyVisible) R.string.action_hide_key else R.string.action_show_key,
                             ),
                         )
                     }
@@ -369,6 +386,16 @@ private fun ConfigScreen(
             }
 
             OutlinedButton(
+                onClick = onStopService,
+                enabled = serviceRunning,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Outlined.Stop, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.action_stop_sync))
+            }
+
+            OutlinedButton(
                 onClick = onRequestPermissions,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -386,8 +413,7 @@ private fun ConfigScreen(
                 Text(stringResource(R.string.action_notification_access))
             }
 
-            // 四态一览：服务 / 传输 / 短信权限 / 通知使用权。
-            // 老实现只显示「同步服务已启动」这句由点击推导出来的话，服务其实没起来也照样显示（见审查 R-19）。
+            // 四态一览：服务 / 传输 / 短信权限 / 通知使用权（审查 R-19）。
             StatusRow(
                 ok = serviceRunning,
                 okText = stringResource(R.string.status_service_running),
@@ -409,11 +435,21 @@ private fun ConfigScreen(
                 badText = stringResource(R.string.status_notification_access_missing),
             )
 
-            // 还有几条没落地。一条被对端永久拒绝的消息会长期留在这里 —— 这就是
-            //「短信收得到、验证码却永远不同步」在界面上唯一的可见线索（见审查 R-13）。
+            // 被对端永久拒绝的消息会长期留在这，是「收得到短信、验证码不同步」的唯一线索（审查 R-13）。
             if (pendingCount > 0) {
                 Text(
                     text = stringResource(R.string.status_pending, pendingCount),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
+
+            if (lastSyncedAt > 0) {
+                val syncedLabel = remember(lastSyncedAt) {
+                    SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastSyncedAt))
+                }
+                Text(
+                    text = stringResource(R.string.status_last_synced, syncedLabel),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.secondary,
                 )
@@ -430,7 +466,7 @@ private fun ConfigScreen(
     }
 }
 
-/** 一行「图标 + 文案」的状态提示。四个状态复用同一套排版，避免四处重复。 */
+/** 一行「图标 + 文案」状态提示，四个状态共用排版。 */
 @Composable
 private fun StatusRow(ok: Boolean, okText: String, badText: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {

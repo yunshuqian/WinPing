@@ -18,12 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * 出站适配器之一：局域网 WebSocket 客户端。
- *
- * 职责只有三件：**建连并鉴权、发信封、等 ACK**。
- * 任何业务判断（提取 / 判重 / 顺序）都不在这里 —— 那是 `core` 的事。
- */
+/** 出站适配器之一：局域网 WebSocket 客户端，负责建连鉴权、发信封、等 ACK；业务判断都在 core。 */
 class WebSocketTransport(
     private val url: String,
     private val pairingKey: String,
@@ -35,7 +30,8 @@ class WebSocketTransport(
     override val route: String = Envelope.ROUTE_LAN
 
     private val client = OkHttpClient.Builder()
-        .pingInterval(15, TimeUnit.SECONDS)
+        // 心跳仅兜底探活（断链靠 ACK 超时发现），60s 足够；太频在空闲期白耗电。
+        .pingInterval(60, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
@@ -51,10 +47,8 @@ class WebSocketTransport(
     private var authResult: CompletableDeferred<Boolean> = CompletableDeferred()
 
     /**
-     * 连接代数，每次[connect] 自增。
-     *
-     * 用来判定「这个回调属于当前连接吗」：旧 socket 的回调可能在途，
-     * 它们会去 complete 新连接的 [authResult]，把鉴权结果算错（见审查 R-16）。
+     * 连接代数，每次 [connect] 自增：旧 socket 的回调可能在途，
+     * 用它判定归属，防止误 complete 新连接的 [authResult]（审查 R-16）。
      */
     @Volatile
     private var generation: Int = 0
@@ -62,8 +56,7 @@ class WebSocketTransport(
     private val pendingAcks = ConcurrentHashMap<String, CompletableDeferred<Ack>>()
 
     override suspend fun connect() {
-        // 先关掉旧连接再建新的：不 close 的话，上一个 socket 的回调仍在途，
-        // 会和新连接的鉴权结果混在一起。
+        // 先关旧连接再建新：否则旧 socket 回调在途，会污染新连接的鉴权结果。
         close()
 
         authResult = CompletableDeferred()
@@ -114,8 +107,7 @@ class WebSocketTransport(
             Log.i(TAG, "failPending: $reason（${pendingAcks.size} 条待 ACK）")
         }
         for (id in pendingAcks.keys.toList()) {
-            // 以"未落地"收尾，调用方会留在队列里重试。
-            // 不能用 cancel()：那会让 await() 抛 CancellationException 并掀翻调用方协程。
+            // 以「未落地」收尾让调用方留队重试；不能用 cancel()，那会抛 CancellationException 掀翻调用方协程。
             pendingAcks.remove(id)?.complete(Ack(stored = false, mode = ""))
         }
         if (reason.isNotEmpty() && !authResult.isCompleted) {
@@ -125,7 +117,7 @@ class WebSocketTransport(
 
     private inner class Listener(private val gen: Int) : WebSocketListener() {
 
-        /** 代数对不上就说明这是上一个连接的回调，一律丢弃（见审查 R-16）。 */
+        /** 代数对不上 = 上一个连接的回调，一律丢弃（审查 R-16）。 */
         private fun stale(): Boolean = gen != generation
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -137,9 +129,7 @@ class WebSocketTransport(
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (stale()) return
             val frame = runCatching { Protocol.decode(text) }.getOrElse { cause ->
-                // 以前是 `getOrNull() ?: return` —— 解码错误全被吞掉，
-                // 现场就是「连接建立了、对端却不认」，查不出任何原因（见审查 R-12）。
-                // 只记帧长，绝不记正文：正文里有验证码原文。
+                // 解码错误要留日志，不能静默吞掉（审查 R-12）；只记帧长，绝不记正文 —— 正文里有验证码原文。
                 Log.w(TAG, "drop undecodable frame (${text.length}ch): ${cause.message}")
                 return
             }
@@ -153,8 +143,7 @@ class WebSocketTransport(
                     pendingAcks.remove(frame.id)
                         ?.complete(Ack(stored = frame.stored, mode = frame.mode))
                 }
-                // 未知帧类型忽略以保证向前兼容，但记一笔：
-                // 两端协议对不上时，这里就是唯一的线索。
+                // 未知帧忽略以向前兼容，但记一笔 —— 协议对不上时唯一的线索。
                 else -> Log.i(TAG, "ignore unsupported frame: ${frame::class.simpleName}")
             }
         }
@@ -177,7 +166,7 @@ class WebSocketTransport(
     }
 
     private companion object {
-        /** 与通知监听来源、前台服务共用同一份 TAG（见审查 R-25）。 */
+        /** 与通知监听来源、前台服务共用 TAG（审查 R-25）。 */
         const val TAG = ProtocolDefaults.LOG_TAG
 
         const val AUTH_TIMEOUT_MS = 10_000L
