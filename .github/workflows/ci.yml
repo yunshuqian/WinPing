@@ -1,0 +1,43 @@
+name: ci
+
+# 最廉价的「改完还编得过、跑得过」保护（审查 R-17）。
+# 只跑能稳定离线复现的部分：core / desktopApp 的用例 + androidApp 的 debug 构建。
+# 不打包 release（需要签名凭据）、不碰真机相关的东西。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Windows 下生成的 gradlew 不一定带可执行位，Linux runner 上先补上。
+      - name: make wrapper executable
+        run: chmod +x ./gradlew
+
+      # 用仓库自带的 wrapper，而不是装一份 gradle —— 版本与本地完全一致（R-05）。
+      - name: core + desktop tests
+        run: ./gradlew --console=plain :core:jvmTest :desktopApp:test
+
+      - name: android debug build
+        run: ./gradlew --console=plain :androidApp:assembleDebug
+
+      - name: upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            core/build/reports/tests
+            desktopApp/build/reports/tests
