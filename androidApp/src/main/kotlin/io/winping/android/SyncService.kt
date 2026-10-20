@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -71,8 +72,7 @@ class SyncService : Service() {
         super.onCreate()
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        deviceId = prefs.getString(KEY_DEVICE_ID, null)
-            ?: UUID.randomUUID().toString().also { prefs.edit().putString(KEY_DEVICE_ID, it).apply() }
+        deviceId = resolveDeviceId(prefs)
 
         // 通知渠道只需建一次，放 onStartCommand 里每次启动都会重复建（审查 R-35）。
         createNotificationChannel()
@@ -352,6 +352,11 @@ class SyncService : Service() {
     companion object {
         /** 与通知监听来源、界面共用同一份 TAG（审查 R-25）。 */
         private const val TAG = ProtocolDefaults.LOG_TAG
+
+        /** 设备标识由界面（发现探活）与同步服务共用，不存在时现生成并落盘。 */
+        fun resolveDeviceId(prefs: SharedPreferences): String =
+            prefs.getString(KEY_DEVICE_ID, null)
+                ?: UUID.randomUUID().toString().also { prefs.edit().putString(KEY_DEVICE_ID, it).apply() }
 
         const val PREFS_NAME = "winping"
         const val KEY_DEVICE_ID = "deviceId"

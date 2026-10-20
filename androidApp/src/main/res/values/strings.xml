@@ -31,6 +31,7 @@
     <string name="status_last_synced">上次同步成功：%1$s</string>
 
     <string name="feedback_discovered">已发现桌面端，地址已自动填入</string>
+    <string name="feedback_key_mismatch">密钥错误请重新输入密钥</string>
     <string name="feedback_discover_none">没有发现桌面端：请确认它与手机在同一局域网，且未用 -beacon false 关闭广播</string>
     <string name="feedback_permissions_granted">权限已全部授予</string>
     <string name="feedback_permissions_denied">部分权限被拒绝：可在系统设置里补授</string>

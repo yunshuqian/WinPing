@@ -26,13 +26,19 @@ class BridgeServer(
     private val pairingKey: String,
     private val sink: Sink,
     private val log: (String) -> Unit = {},
+    private val onPeerPresenceChanged: (Boolean) -> Unit = {},
 ) : WebSocketServer(bindAddress) {
 
     private class Session(var authed: Boolean = false)
 
     private val sessions = ConcurrentHashMap<WebSocket, Session>()
     private val secureRandom = SecureRandom()
-    private val attempts = AttemptTracker()
+
+    /** 已鉴权的存活连接数；0↔1 翻转即「对端进入/离开局域网」，供上层切低占用模式。 */
+    @Volatile
+    private var authedPeers: Int = 0
+
+    fun hasAuthedPeer(): Boolean = authedPeers > 0
 
     /** 监听就绪信号：onStart 成功则放行，服务器级错误（典型是端口绑定失败）则记下原因后放行。 */
     private val startLatch = CountDownLatch(1)
@@ -80,7 +86,7 @@ class BridgeServer(
     }
 
     override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
-        sessions.remove(conn)
+        if (sessions.remove(conn)?.authed == true) peerLeft()
     }
 
     override fun onMessage(conn: WebSocket, message: String) {
@@ -114,30 +120,26 @@ class BridgeServer(
             startLatch.countDown()
             return
         }
-        sessions.remove(conn)
+        if (sessions.remove(conn)?.authed == true) peerLeft()
     }
 
     private fun handleAuth(conn: WebSocket, session: Session, frame: Frame.Auth) {
         val origin = remoteOrigin(conn)
-        val now = System.currentTimeMillis()
 
-        if (attempts.isLocked(origin, now)) {
-            log("transport/lan: auth throttled from $origin")
-            send(conn, Frame.AuthErr(reason = "too many attempts, try again later"))
-            conn.close()
-            return
-        }
-
+        // 局域网内不设失败锁定：这是自用工具，误输密钥不该把用户锁在门外，
+        // 密钥错误只回一条 AuthErr 让手机端提示重输。
         if (!authorize(frame.key)) {
-            attempts.recordFailure(origin, now)
             log("transport/lan: auth failed from $origin")
             send(conn, Frame.AuthErr(reason = "pairing key rejected"))
             conn.close()
             return
         }
 
-        attempts.recordSuccess(origin)
-        session.authed = true
+        // 同一连接最多鉴权一次，幂等计数，避免重复 Auth 帧把在线数记爆。
+        if (!session.authed) {
+            session.authed = true
+            peerJoined()
+        }
         send(conn, Frame.AuthOk(session = newSessionId()))
         log("transport/lan: device ${frame.deviceId} authenticated")
     }
@@ -183,6 +185,17 @@ class BridgeServer(
     }
 
     private fun remoteOrigin(conn: WebSocket): String = conn.remoteSocketAddress?.address?.hostAddress ?: UNKNOWN_ORIGIN
+
+    private fun peerJoined() {
+        authedPeers++
+        if (authedPeers == 1) onPeerPresenceChanged(true)
+    }
+
+    private fun peerLeft() {
+        if (authedPeers == 0) return
+        authedPeers--
+        if (authedPeers == 0) onPeerPresenceChanged(false)
+    }
 
     private companion object {
         const val SESSION_BYTES = 16

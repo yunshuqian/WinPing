@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,18 +29,30 @@ import io.winping.core.ProtocolDefaults
 import io.winping.desktop.sink.ClipboardSink
 import io.winping.desktop.sink.HistorySink
 import io.winping.desktop.ui.App
+import io.winping.desktop.ui.AppText
 import io.winping.desktop.ui.Strings
+import io.winping.desktop.ui.SystemTheme
+import io.winping.desktop.ui.WinPingTheme
+import io.winping.desktop.ui.cjkSerifFamilyName
 import kotlinx.coroutines.delay
-import java.awt.CheckboxMenuItem
 import java.awt.Color
-import java.awt.MenuItem
-import java.awt.PopupMenu
+import java.awt.Font
 import java.awt.SystemTray
 import java.awt.TrayIcon
 import java.awt.event.ItemEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import javax.swing.BorderFactory
+import javax.swing.JCheckBoxMenuItem
+import javax.swing.JMenuItem
+import javax.swing.JPopupMenu
+import javax.swing.JWindow
+import javax.swing.SwingUtilities
+import javax.swing.UIManager
+import javax.swing.border.EmptyBorder
 import kotlin.system.exitProcess
 
 /**
@@ -142,13 +153,17 @@ fun main(args: Array<String>) {
     application {
         var state by remember { mutableStateOf(startedDaemon.snapshot()) }
 
-        // 落地立刻刷新（事件驱动）；轮询只兜底「运行时长」这类走时字段。
+        // 落地立刻刷新；2s 轮询只兜底「运行时长」走时字段。窗口隐藏（托盘）时两者都停摆：
+        // snapshot 没有观察者、只是白分配，省下这笔 CPU 与 GC 抖动。
         LaunchedEffect(landedTick.value) {
-            state = startedDaemon.snapshot()
+            if (windowVisible.value) state = startedDaemon.snapshot()
+        }
+        LaunchedEffect(windowVisible.value) {
+            if (windowVisible.value) state = startedDaemon.snapshot()
         }
         LaunchedEffect(Unit) {
             while (true) {
-                state = startedDaemon.snapshot()
+                if (windowVisible.value) state = startedDaemon.snapshot()
                 delay(REFRESH_INTERVAL_MS)
             }
         }
@@ -169,20 +184,24 @@ fun main(args: Array<String>) {
             title = "WinPing",
             state = rememberWindowState(width = WINDOW_WIDTH.dp, height = WINDOW_HEIGHT.dp),
         ) {
-            MaterialTheme {
-                App(
-                    state = state,
-                    autoStartEnabled = autoStartEnabled.value,
-                    onToggleAutoStart = setAutoStart,
-                    trayResident = trayResident.value,
-                    onToggleTrayResident = setTrayResident,
-                    onRefresh = { state = startedDaemon.snapshot() },
-                    onRefreshKey = {
-                        startedDaemon.refreshPairingKey()
-                        state = startedDaemon.snapshot()
-                    },
-                    onRecopy = { startedDaemon.copyToClipboard(it) },
-                )
+            WinPingTheme {
+                // 托盘隐藏时把整棵场景移出组合，释放 Compose 场景图与 skiko 字体/文本缓存；
+                // 窗口本体仍驻留组合（Compose 1.7 窗口数为 0 才会退出事件循环，见前注）。
+                if (windowVisible.value) {
+                    App(
+                        state = state,
+                        autoStartEnabled = autoStartEnabled.value,
+                        onToggleAutoStart = setAutoStart,
+                        trayResident = trayResident.value,
+                        onToggleTrayResident = setTrayResident,
+                        onRefresh = { state = startedDaemon.snapshot() },
+                        onRefreshKey = {
+                            startedDaemon.refreshPairingKey()
+                            state = startedDaemon.snapshot()
+                        },
+                        onRecopy = { startedDaemon.copyToClipboard(it) },
+                    )
+                }
             }
         }
     }
@@ -204,7 +223,7 @@ private fun promptNewPort(failedAddress: String, reason: String): Int? {
             state = rememberDialogState(size = DpSize(480.dp, 400.dp)),
             resizable = false,
         ) {
-            MaterialTheme {
+            WinPingTheme {
                 var text by remember { mutableStateOf("") }
                 var error by remember { mutableStateOf<String?>(null) }
 
@@ -212,7 +231,7 @@ private fun promptNewPort(failedAddress: String, reason: String): Int? {
                     modifier = Modifier.fillMaxSize().padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Text(
+                    AppText(
                         Strings.portOccupied(failedAddress, reason),
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -222,9 +241,9 @@ private fun promptNewPort(failedAddress: String, reason: String): Int? {
                             text = it
                             error = null
                         },
-                        label = { Text(Strings.PORT_DIALOG_LABEL) },
+                        label = { AppText(Strings.PORT_DIALOG_LABEL) },
                         isError = error != null,
-                        supportingText = { error?.let { Text(it) } },
+                        supportingText = { error?.let { AppText(it) } },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -232,7 +251,7 @@ private fun promptNewPort(failedAddress: String, reason: String): Int? {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     ) {
-                        TextButton(onClick = ::exitApplication) { Text(Strings.PORT_DIALOG_ACTION_EXIT) }
+                        TextButton(onClick = ::exitApplication) { AppText(Strings.PORT_DIALOG_ACTION_EXIT) }
                         Button(onClick = {
                             val port = text.trim().toIntOrNull()
                             if (port == null || port !in 1..65535) {
@@ -246,7 +265,7 @@ private fun promptNewPort(failedAddress: String, reason: String): Int? {
                             }
                             result.set(port)
                             exitApplication()
-                        }) { Text(Strings.PORT_DIALOG_ACTION_USE) }
+                        }) { AppText(Strings.PORT_DIALOG_ACTION_USE) }
                     }
                 }
             }
@@ -292,18 +311,18 @@ private fun showNotice(title: String, body: String) {
             state = rememberDialogState(size = DpSize(420.dp, 260.dp)),
             resizable = false,
         ) {
-            MaterialTheme {
+            WinPingTheme {
                 Column(
                     modifier = Modifier.padding(24.dp).width(360.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Text(title, style = MaterialTheme.typography.titleMedium)
-                    Text(body, style = MaterialTheme.typography.bodyMedium)
+                    AppText(title, style = MaterialTheme.typography.titleMedium)
+                    AppText(body, style = MaterialTheme.typography.bodyMedium)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        TextButton(onClick = ::exitApplication) { Text(Strings.ACTION_OK) }
+                        TextButton(onClick = ::exitApplication) { AppText(Strings.ACTION_OK) }
                     }
                 }
             }
@@ -355,7 +374,7 @@ private const val ENV_KEY = "WINPING_KEY"
 private const val REFRESH_INTERVAL_MS = 2_000L
 
 private const val WINDOW_WIDTH = 520
-private const val WINDOW_HEIGHT = 680
+private const val WINDOW_HEIGHT = 780
 
 /**
  * 系统托盘：常驻入口 + 落地气泡。关窗隐藏后靠它回到主窗口 / 真正退出。
@@ -394,34 +413,119 @@ private class TrayNotifier(
     private fun createIcon(): TrayIcon? {
         if (!SystemTray.isSupported()) return null
         return runCatching {
-            val menu = PopupMenu()
-            val showItem = MenuItem(Strings.TRAY_SHOW_WINDOW)
-            val autoStartItem = CheckboxMenuItem(Strings.TRAY_AUTO_START).apply {
-                state = isAutoStartEnabled()
+            if (SwingUtilities.isEventDispatchThread()) {
+                buildIcon()
+            } else {
+                var created: TrayIcon? = null
+                SwingUtilities.invokeAndWait { created = buildIcon() }
+                created
             }
-            val exitItem = MenuItem(Strings.TRAY_EXIT)
-            showItem.addActionListener { onShowWindow() }
-            autoStartItem.addItemListener { event ->
+        }.onFailure { log("ui/tray: ${it.message}") }.getOrNull()
+    }
+
+    /**
+     * 托盘菜单必须用 Swing，不能用 AWT 原生菜单：Windows 下原生菜单给中文渲染成方块
+     * （`MenuItem.setFont` 对原生菜单无效），Swing 显式指定中文字体才正常。
+     */
+    private fun buildIcon(): TrayIcon? = runCatching {
+        runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
+
+        val menuFont = cjkMenuFont()
+        val popup = JPopupMenu().apply {
+            // 托盘弹出的是顶层窗口，不用轻量 popup，避免被窗口裁剪。
+            isLightWeightPopupEnabled = false
+            isOpaque = true
+        }
+        // 弹窗锚点按需创建：一枚 1x1 窗口，只在右键时才出现并挪到鼠标处。
+        var invoker: JWindow? = null
+        val showItem = JMenuItem(Strings.TRAY_SHOW_WINDOW).apply {
+            font = menuFont
+            addActionListener { onShowWindow() }
+        }
+        val autoStartItem = JCheckBoxMenuItem(Strings.TRAY_AUTO_START).apply {
+            font = menuFont
+            state = isAutoStartEnabled()
+            addItemListener { event ->
                 onToggleAutoStart(event.stateChange == ItemEvent.SELECTED)
             }
+        }
+        val exitItem = JMenuItem(Strings.TRAY_EXIT).apply {
+            font = menuFont
             // 移除图标再退：托盘不支持时 onExit 里没有可移除的图标，先收干净。
-            exitItem.addActionListener {
+            addActionListener {
                 removeIcon()
                 onExit()
             }
-            menu.add(showItem)
-            menu.add(autoStartItem)
-            menu.addSeparator()
-            menu.add(exitItem)
+        }
+        popup.add(showItem)
+        popup.add(autoStartItem)
+        popup.addSeparator()
+        popup.add(exitItem)
+        val styledItems = listOf(showItem, autoStartItem, exitItem)
 
-            TrayIcon(drawEnvelopeIcon(), "WinPing", menu).also {
-                it.isImageAutoSize = true
+        TrayIcon(drawEnvelopeIcon(), "WinPing").also { trayIcon ->
+            trayIcon.isImageAutoSize = true
+            trayIcon.addMouseListener(object : MouseAdapter() {
+                override fun mouseReleased(e: MouseEvent) {
+                    if (!e.isPopupTrigger) return
+                    // 菜单是常驻对象，弹出前自查开关状态，否则勾选会停在创建那一刻。
+                    autoStartItem.state = isAutoStartEnabled()
+                    // 每次弹出都重新取系统深浅色：用户刚切过主题也能跟上。
+                    SystemTheme.refresh()
+                    applyMenuColors(popup, styledItems, SystemTheme.isDark)
+                    if (popup.isVisible) popup.isVisible = false
+                    // Swing 弹窗的 invoker 必须是「正在显示」的组件，TrayIcon 不是 Component；
+                    // 用 1x1 窗口当锚点，挪到鼠标处，弹窗就落在鼠标位置。
+                    val anchor = invoker ?: JWindow().also {
+                        it.setSize(1, 1)
+                        it.isVisible = true
+                        invoker = it
+                    }
+                    anchor.setLocation(e.x, e.y)
+                    popup.show(anchor, 0, 0)
+                }
+
                 // 左键单击 = 显示主窗口，与菜单首项一致。
-                it.addActionListener { onShowWindow() }
-                SystemTray.getSystemTray().add(it)
-                icon = it
-            }
-        }.onFailure { log("ui/tray: ${it.message}") }.getOrNull()
+                override fun mouseClicked(e: MouseEvent) {
+                    if (SwingUtilities.isLeftMouseButton(e)) onShowWindow()
+                }
+            })
+            SystemTray.getSystemTray().add(trayIcon)
+            icon = trayIcon
+        }
+    }.onFailure { log("ui/tray: ${it.message}") }.getOrNull()
+
+    /** 菜单字体跟随界面字体的中文族（开源宋体），不用微软雅黑以免版权问题。 */
+    private fun cjkMenuFont(): Font = Font(cjkSerifFamilyName, Font.PLAIN, MENU_FONT_SIZE)
+
+    /**
+     * 托盘菜单配色：跟主界面同一套暖灰/青墨色，避免默认系统样式在暗色任务栏上突兀。
+     * 选中色走 UIManager（BasicMenuItemUI 在绘制时现取），其余直接落在组件上。
+     */
+    private fun applyMenuColors(popup: JPopupMenu, items: List<JMenuItem>, dark: Boolean) {
+        val bg = if (dark) Color(0xFF1E2120.toInt()) else Color(0xFFFFFFFF.toInt())
+        val fg = if (dark) Color(0xFFE1E3E1.toInt()) else Color(0xFF1B1C1B.toInt())
+        val border = if (dark) Color(0xFF3F4947.toInt()) else Color(0xFFC1C8C5.toInt())
+        val selectionBg = if (dark) Color(0xFF334B48.toInt()) else Color(0xFFD0E8E3.toInt())
+        val selectionFg = if (dark) Color(0xFFCEE9E3.toInt()) else Color(0xFF0A1F1D.toInt())
+
+        UIManager.put("MenuItem.selectionBackground", selectionBg)
+        UIManager.put("MenuItem.selectionForeground", selectionFg)
+        UIManager.put("CheckBoxMenuItem.selectionBackground", selectionBg)
+        UIManager.put("CheckBoxMenuItem.selectionForeground", selectionFg)
+
+        popup.background = bg
+        popup.border = BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(border),
+            EmptyBorder(MENU_PADDING, 0, MENU_PADDING, 0),
+        )
+        items.forEach { item ->
+            item.background = bg
+            item.foreground = fg
+            item.isOpaque = true
+            // 默认菜单项又高又空；收成 8×16 的内边距更像现代菜单。
+            item.border = EmptyBorder(MENU_ITEM_PADDING_Y, MENU_ITEM_PADDING_X, MENU_ITEM_PADDING_Y, MENU_ITEM_PADDING_X)
+        }
     }
 
     fun removeIcon() {
@@ -442,6 +546,13 @@ private class TrayNotifier(
         g.drawLine(14, 5, 8, 9)
         g.dispose()
         return img
+    }
+
+    private companion object {
+        const val MENU_FONT_SIZE = 12
+        const val MENU_PADDING = 4
+        const val MENU_ITEM_PADDING_X = 16
+        const val MENU_ITEM_PADDING_Y = 8
     }
 }
 

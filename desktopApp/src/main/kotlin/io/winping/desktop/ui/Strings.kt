@@ -13,6 +13,11 @@ object Strings {
     const val ACTION_REFRESH_KEY = "刷新密钥"
     const val ACTION_OK = "知道了"
 
+    /** 右上角主题切换的三个选项。 */
+    const val THEME_SYSTEM = "跟随系统"
+    const val THEME_LIGHT = "浅色"
+    const val THEME_DARK = "深色"
+
     /** 端口被占用时的交互式对话框。 */
     const val PORT_DIALOG_TITLE = "监听端口被占用"
     const val PORT_DIALOG_LABEL = "新端口"

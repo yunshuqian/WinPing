@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -65,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.winping.android.discovery.BeaconDiscovery
+import io.winping.android.discovery.DiscoveryResult
 import kotlinx.coroutines.launch
 import java.net.URI
 import java.text.SimpleDateFormat
@@ -138,6 +141,7 @@ class MainActivity : ComponentActivity() {
                         initialPairingKey = prefs
                             .getString(SyncService.KEY_PAIRING_KEY, "")
                             .orEmpty(),
+                        deviceId = SyncService.resolveDeviceId(prefs),
                         serviceRunning = serviceRunning.value,
                         transportConnected = transportConnected.value,
                         pendingCount = pendingCount.value,
@@ -255,6 +259,7 @@ class MainActivity : ComponentActivity() {
 private fun ConfigScreen(
     initialEndpoint: String,
     initialPairingKey: String,
+    deviceId: String,
     serviceRunning: Boolean,
     transportConnected: Boolean,
     pendingCount: Int,
@@ -276,9 +281,23 @@ private fun ConfigScreen(
     val scope = rememberCoroutineScope()
     var discovering by remember { mutableStateOf(false) }
     var discoverFeedback by remember { mutableStateOf<String?>(null) }
+    var keyMismatch by remember { mutableStateOf(false) }
     // 协程里回填文案时不能调 @Composable 的 stringResource，先在这里取好。
     val discoveredText = stringResource(R.string.feedback_discovered)
     val discoverNoneText = stringResource(R.string.feedback_discover_none)
+    val keyMismatchText = stringResource(R.string.feedback_key_mismatch)
+
+    if (keyMismatch) {
+        AlertDialog(
+            onDismissRequest = { keyMismatch = false },
+            text = { Text(keyMismatchText) },
+            confirmButton = {
+                TextButton(onClick = { keyMismatch = false }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -310,23 +329,25 @@ private fun ConfigScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // 自动发现：按需监听桌面端 UDP 信标，收到就填地址（审查 R-10）。
+            // 自动发现：按需监听桌面端 UDP 信标，只接受能用当前密钥握手的桌面端（审查 R-10）。
             OutlinedButton(
                 onClick = {
                     discovering = true
                     discoverFeedback = null
                     scope.launch {
-                        val found = BeaconDiscovery().discover()
-                        if (found != null) {
-                            endpoint = found
-                            discoverFeedback = discoveredText
-                        } else {
-                            discoverFeedback = discoverNoneText
+                        when (val result = BeaconDiscovery().discoverMatching(pairingKey.trim(), deviceId)) {
+                            is DiscoveryResult.Found -> {
+                                endpoint = result.endpoint
+                                discoverFeedback = discoveredText
+                            }
+
+                            DiscoveryResult.NoDesktop -> discoverFeedback = discoverNoneText
+                            DiscoveryResult.KeyMismatch -> keyMismatch = true
                         }
                         discovering = false
                     }
                 },
-                enabled = !discovering,
+                enabled = !discovering && pairingKey.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(Icons.Outlined.Search, contentDescription = null)

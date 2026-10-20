@@ -28,7 +28,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -72,10 +71,15 @@ fun App(
                 .fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(Icons.Outlined.Email, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text(Strings.APP_TITLE, style = MaterialTheme.typography.titleMedium)
+                AppText(Strings.APP_TITLE, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.weight(1f))
+                ThemeModeSelector()
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -85,7 +89,7 @@ fun App(
                     tint = MaterialTheme.colorScheme.primary,
                 )
                 Spacer(Modifier.width(8.dp))
-                Text(state.status, style = MaterialTheme.typography.bodyMedium)
+                AppText(state.status, style = MaterialTheme.typography.bodyMedium)
             }
 
             Card(Modifier.fillMaxWidth()) {
@@ -95,15 +99,18 @@ fun App(
                 ) {
                     ConfigRow(Icons.Outlined.Settings, Strings.LABEL_LISTEN, state.listen)
                     HorizontalDivider()
-                    ConfigRow(Icons.Outlined.Lock, Strings.LABEL_PAIRING_KEY, state.pairingKey)
+                    // 刷新密钥与密钥同一行：密钥占满左侧，按钮贴右，少占一行高度。
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Column(Modifier.weight(1f)) {
+                            ConfigRow(Icons.Outlined.Lock, Strings.LABEL_PAIRING_KEY, state.pairingKey)
+                        }
                         OutlinedButton(onClick = onRefreshKey) {
                             Icon(Icons.Outlined.Refresh, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text(Strings.ACTION_REFRESH_KEY)
+                            AppText(Strings.ACTION_REFRESH_KEY)
                         }
                     }
                     HorizontalDivider()
@@ -112,11 +119,11 @@ fun App(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            AppText(
                                 Strings.LABEL_AUTO_START,
                                 style = MaterialTheme.typography.labelMedium,
                             )
-                            Text(
+                            AppText(
                                 Strings.LABEL_AUTO_START_HINT,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.outline,
@@ -130,11 +137,11 @@ fun App(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            AppText(
                                 Strings.LABEL_TRAY_RESIDENT,
                                 style = MaterialTheme.typography.labelMedium,
                             )
-                            Text(
+                            AppText(
                                 Strings.LABEL_TRAY_RESIDENT_HINT,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.outline,
@@ -153,12 +160,12 @@ fun App(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Outlined.List, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(Strings.SECTION_RECENT, style = MaterialTheme.typography.titleSmall)
+                    AppText(Strings.SECTION_RECENT, style = MaterialTheme.typography.titleSmall)
                 }
                 OutlinedButton(onClick = onRefresh) {
                     Icon(Icons.Outlined.Refresh, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(Strings.ACTION_REFRESH)
+                    AppText(Strings.ACTION_REFRESH)
                 }
             }
 
@@ -170,14 +177,14 @@ fun App(
                         tint = MaterialTheme.colorScheme.outline,
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(
+                    AppText(
                         Strings.EMPTY_HISTORY,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.outline,
                     )
                 }
             } else {
-                Text(
+                AppText(
                     Strings.TIP_CLICK_TO_COPY,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.outline,
@@ -195,10 +202,10 @@ fun App(
                     items(state.entries, key = { it.id }) { entry ->
                         ListItem(
                             headlineContent = {
-                                Text(Strings.historyItem(entry.seq, entry.from))
+                                AppText(Strings.historyItem(entry.seq, entry.from))
                             },
                             supportingContent = {
-                                Text(
+                                AppText(
                                     "${timeFormat.format(Date(entry.sentAt))}  " +
                                         (entry.code?.takeIf { it.isNotBlank() } ?: entry.body),
                                 )
@@ -222,9 +229,9 @@ private fun ConfigRow(icon: ImageVector, label: String, value: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, contentDescription = null)
         Spacer(Modifier.width(8.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium)
+        AppText(label, style = MaterialTheme.typography.labelMedium)
     }
-    Text(
+    AppText(
         value.ifBlank { Strings.BLANK },
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier.padding(start = 32.dp),

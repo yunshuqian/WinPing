@@ -23,6 +23,8 @@ class WebSocketTransport(
     private val url: String,
     private val pairingKey: String,
     private val deviceId: String,
+    /** 鉴权等待上限；发现流程的探活用更短的值，避免逐台等满业务超时。 */
+    private val authTimeoutMs: Long = AUTH_TIMEOUT_MS,
 ) : Transport {
 
     override val name: String = "lan-websocket"
@@ -68,12 +70,12 @@ class WebSocketTransport(
         val request = Request.Builder().url(url).build()
         socket = client.newWebSocket(request, Listener(++generation))
 
-        val ok = withTimeoutOrNull(AUTH_TIMEOUT_MS) { authResult.await() } ?: false
+        val ok = withTimeoutOrNull(authTimeoutMs) { authResult.await() } ?: false
         if (!ok) {
             close()
             // 两种失败给出可区分的文案：密钥错该改配置，连不上该查网络/防火墙。
             throw IllegalStateException(
-                if (authRejected) "pairing key rejected by desktop" else "unreachable within ${AUTH_TIMEOUT_MS}ms",
+                if (authRejected) "pairing key rejected by desktop" else "unreachable within ${authTimeoutMs}ms",
             )
         }
     }
