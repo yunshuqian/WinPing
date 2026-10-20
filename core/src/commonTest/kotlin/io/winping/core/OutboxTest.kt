@@ -1,17 +1,14 @@
 package io.winping.core
 
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.test.runTest
 
-/**
- * 这些用例只依赖 [OutboxStore] / [CodeExtractor] / [Clock] 三个端口，
- * 不碰 Android、不碰网络、不碰文件 —— 这就是核心层必须"零平台依赖"的直接回报。
- */
+/** 只依赖 [OutboxStore] / [CodeExtractor] / [Clock] 三个端口，零平台依赖。 */
 class OutboxTest {
 
     /**
@@ -62,10 +59,7 @@ class OutboxTest {
 
     private val store = InMemoryStore()
 
-    private fun outbox(
-        deviceId: String = "android-1",
-        target: OutboxStore = store,
-    ) = Outbox(
+    private fun outbox(deviceId: String = "android-1", target: OutboxStore = store) = Outbox(
         store = target,
         extractor = ScoringCodeExtractor(),
         dedup = Deduplicator(),

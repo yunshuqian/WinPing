@@ -1,24 +1,18 @@
 package io.winping.core
 
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlinx.coroutines.test.runTest
 
 /**
- * 判重被拆成「查询 [Deduplicator.contains]」与「标记 [Deduplicator.remember]」两步，
- * 于是调用方可以把落盘成功夹在中间 —— 落盘失败时判重不生效，来源重放仍会再试（见审查 R-04）。
- *
- * 时间一律来自 [Clock]（这里注入可变时钟），不再取来源给的 `receivedAt` —— 三个来源的
- * 时间基准本来就不一致（见审查 R-31②）。
+ * 判重拆「查询 / 标记」两步：调用方把落盘夹在中间，落盘失败时判重不生效可重放（R-04）。
+ * 时间一律来自注入的 [Clock]（R-31②）。
  */
 class DeduplicatorTest {
 
-    private fun raw(
-        from: String = "1069000",
-        body: String = "code 123456",
-        at: Long = 1_000L,
-    ) = RawSms(from = from, body = body, receivedAt = at)
+    private fun raw(from: String = "1069000", body: String = "code 123456", at: Long = 1_000L) =
+        RawSms(from = from, body = body, receivedAt = at)
 
     /** 可变时钟：测试自己推进 now，不依赖来源时间戳。 */
     private class Tick(var now: Long = 1_000L) : Clock {

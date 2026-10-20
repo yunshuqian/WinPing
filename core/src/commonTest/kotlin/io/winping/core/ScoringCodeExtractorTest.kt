@@ -4,12 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
-/**
- * 打分规则的可测性是选"候选打分"而非单条正则的主要原因 ——
- * 每条规则都能单独断言，新增规则时回归风险可控。
- *
- * 这份测试跑在 `commonTest`，意味着 Android 与桌面共用的那份实现在两端都被验证。
- */
+/** 候选打分的各条规则可单独断言。跑在 commonTest，两端共用的实现都被验证。 */
 class ScoringCodeExtractorTest {
 
     private val extractor = ScoringCodeExtractor()
@@ -92,8 +87,8 @@ class ScoringCodeExtractorTest {
         assertNull(
             extractor.extract(
                 "尊敬的会员，您于 2024 年 3 月 18 日在上海市浦东新区世纪大道 100 号完成消费，" +
-                    "金额 268 元，感谢您的支持，欢迎再次光临。"
-            )
+                    "金额 268 元，感谢您的支持，欢迎再次光临。",
+            ),
         )
     }
 }

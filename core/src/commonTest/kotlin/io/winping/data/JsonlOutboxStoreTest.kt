@@ -1,15 +1,12 @@
 package io.winping.data
 
 import io.winping.core.Envelope
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlinx.coroutines.test.runTest
 
-/**
- * 持久化语义在 commonTest 里被完整验证，两端只提供 15 行 I/O 胶水。
- * 这是 ADR-001「零重复逻辑」在存储侧的兑现。
- */
+/** 持久化语义的完整验证（commonTest），两端只提供 I/O 胶水。 */
 class JsonlOutboxStoreTest {
 
     /** 内存版 TextFile，测试不用碰真实磁盘。 */

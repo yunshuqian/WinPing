@@ -4,15 +4,10 @@ import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/**
- * 锁定语义：没有它，同网段的人可以无限次试配对密钥 —— 再长的密钥也扛不住字典爆破。
- *
- * 这块同样属于「事故高发却零用例」的区域（见审查 R-17）。
- */
+/** 锁定语义测试：防止同网段无限次试配对密钥（见审查 R-17）。 */
 class AttemptTrackerTest {
 
-    private fun tracker(maxFailures: Int = 3, lockoutMs: Long = 60_000L) =
-        AttemptTracker(maxFailures = maxFailures, lockoutMs = lockoutMs)
+    private fun tracker(maxFailures: Int = 3, lockoutMs: Long = 60_000L) = AttemptTracker(maxFailures = maxFailures, lockoutMs = lockoutMs)
 
     @Test
     fun 未达上限不锁定() {

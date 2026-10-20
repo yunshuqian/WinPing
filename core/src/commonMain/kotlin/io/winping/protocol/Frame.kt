@@ -6,12 +6,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * 控制帧 —— 手机与桌面之间除业务信封外的所有交互。
- *
- * 与 [Envelope] 分开，是为了让业务数据结构不被连接管理细节污染。
- * 帧的 wire 格式是 `{"type":"…", …}`，`type` 由 [SerialName] 固定。
- *
- * 两端共用这一个类（`commonMain`），wire 契约不会再漂移。
+ * 控制帧 —— 手机与桌面之间除业务信封外的所有交互。与 [Envelope] 分开，避免业务结构被连接管理细节污染。
+ * wire 格式 `{"type":"…", …}`，`type` 由 [SerialName] 固定，两端共用（commonMain）。
  */
 @Serializable
 sealed class Frame {
@@ -44,9 +40,7 @@ sealed class Frame {
         val mode: String = "",
     ) : Frame()
 
-    // 这里原本还有 ping / pong 两个控制帧。两端都只实现了「收到就回」，谁都不发起，
-    // 是永不发生的死协议面；保活实际由 OkHttp 的 pingInterval 与 TCP keepalive 承担。
-    // 于是按「要么真做、要么删掉」删掉，避免读者以为存在应用层心跳。
+    // 刻意不设 ping / pong 帧：两端都不发起，属死协议面。保活由 OkHttp pingInterval 与 TCP keepalive 承担。
 }
 
 object Protocol {

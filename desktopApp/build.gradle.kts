@@ -56,11 +56,16 @@ compose.desktop {
             // 用 jlink 裁到真正用到的模块，而不是整包 JDK。
             // 注意 java.se 是聚合模块，一旦被拉进来会把整套 JDK 带进来，所以不列它。
             modules(
-                "java.desktop", // AWT/Swing：Compose Desktop 的宿主
-                "java.datatransfer", // 剪贴板：ClipboardSink 的落点
-                "java.logging", // java.util.logging：Java-WebSocket 用它发日志
-                "java.instrument", // 运行时建议
-                "jdk.unsupported", // sun.misc.Unsafe：反射/序列化路径
+                // java.desktop：AWT/Swing，Compose Desktop 的宿主
+                "java.desktop",
+                // java.datatransfer：剪贴板，ClipboardSink 的落点
+                "java.datatransfer",
+                // java.logging：java.util.logging，Java-WebSocket 用它发日志
+                "java.logging",
+                // java.instrument：运行时建议
+                "java.instrument",
+                // jdk.unsupported：sun.misc.Unsafe，反射/序列化路径
+                "jdk.unsupported",
             )
         }
     }

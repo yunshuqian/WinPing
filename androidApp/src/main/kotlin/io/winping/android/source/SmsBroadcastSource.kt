@@ -9,12 +9,7 @@ import android.provider.Telephony
 import io.winping.core.RawSms
 import io.winping.core.SmsSource
 
-/**
- * 入站适配器之一：系统 `SMS_RECEIVED` 广播。
- *
- * 适配器只做「翻译」——把外部事件变成 [RawSms]，不做任何业务判断。
- * 判重、提取、入队都在 `core` 里，两端共用。
- */
+/** 入站适配器之一：把系统 `SMS_RECEIVED` 广播翻译成 [RawSms]；判重/提取/入队都在 core。 */
 class SmsBroadcastSource(private val context: Context) : SmsSource {
 
     override val name: String = "sms-broadcast"
@@ -39,7 +34,7 @@ class SmsBroadcastSource(private val context: Context) : SmsSource {
                         from = from,
                         body = body,
                         receivedAt = System.currentTimeMillis(),
-                    )
+                    ),
                 )
             }
         }

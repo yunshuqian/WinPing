@@ -17,11 +17,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * 局域网 WebSocket 入站适配器。
- *
- * 拓扑注意（ADR-002）：局域网里桌面是**服务端**，被手机连进来；
- * 将来的云端中转里桌面是**客户端**，主动连出去订阅。所以这里只负责
- * "收帧 → 交给 Sink → 回 ACK"，不把任何拓扑假设泄漏到 sink 或上层。
+ * 局域网 WebSocket 入站适配器：收帧 → 交给 Sink → 回 ACK。
+ * 拓扑注意（ADR-002）：局域网里桌面是**服务端**被手机连入；不要把拓扑假设泄漏到 sink 或上层。
  */
 class BridgeServer(
     private val bindAddress: InetSocketAddress,
@@ -48,9 +45,8 @@ class BridgeServer(
     private var expectedKeyDigest: ByteArray = sha256(pairingKey)
 
     /**
-     * 运行中更换配对密钥（界面「刷新密钥」）。新密钥立即对**后续握手**生效；
-     * 已鉴权的既有连接不受影响，直到它们断开重连 —— 这是刻意的：刷新不该把正在用的手机踢下线，
-     * 而是让「用户主动换钥匙」之后的新配对走新密钥。
+     * 运行中更换配对密钥（界面「刷新密钥」），对**后续握手**生效；
+     * 已鉴权的既有连接不受影响 —— 刷新不该把正在用的手机踢下线。
      */
     fun updatePairingKey(newKey: String) {
         require(newKey.isNotEmpty()) { "pairing key must not be empty" }
@@ -63,10 +59,9 @@ class BridgeServer(
     }
 
     /**
-     * 等待监听就绪。成功返回 null；绑定失败或超时返回原因。
-     *
-     * `WebSocketServer.start()` 是异步的：绑定失败只会在 onError 里被回调，因此
-     * 组装根必须等这个信号，否则会得到「窗口开着、却永远不监听」的假象（见进度 10-20 A.1）。
+     * 等待监听就绪：成功返回 null，绑定失败或超时返回原因。
+     * `WebSocketServer.start()` 是异步的，绑定失败只在 onError 回调，组装根必须等这个信号，
+     * 否则会得到「窗口开着、却永远不监听」的假象（进度 10-20 A.1）。
      */
     fun awaitReady(timeoutMs: Long): Exception? {
         if (!startLatch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
@@ -105,16 +100,15 @@ class BridgeServer(
         when (frame) {
             is Frame.Auth -> handleAuth(conn, session, frame)
             is Frame.Sms -> handleSms(conn, session, frame)
-            // 未知帧类型直接忽略，保证向前兼容。鉴权前没有别的可分支类型，
-            // 这是**唯一**的入口守卫，任何新帧都不可能在未鉴权时被执行（见审查 R-30）。
+            // 未知帧类型直接忽略（向前兼容）。这是**唯一**的入口守卫，
+            // 任何新帧都不可能在未鉴权时被执行（见审查 R-30）。
             else -> Unit
         }
     }
 
     override fun onError(conn: WebSocket?, ex: Exception) {
         log("transport/lan: socket error: ${ex.message}")
-        // conn == null 是服务器级错误（端口绑定失败最常见）。启动尚未完成时记下原因，
-        // 交给组装根决定报错退出；否则只是运行期的一次连接异常。
+        // conn == null 是服务器级错误（端口绑定失败最常见）：启动尚未完成时记下原因交组装根，否则只是一次连接异常。
         if (conn == null) {
             if (startLatch.count > 0) startFailure = ex
             startLatch.countDown()
@@ -164,7 +158,7 @@ class BridgeServer(
             log(
                 "transport/lan: seq=${envelope.seq} route=${envelope.route} " +
                     "from=${maskSender(envelope.from)} code=${describeCode(envelope.code)} " +
-                    "body=${envelope.body.length}ch mode=${result.mode}"
+                    "body=${envelope.body.length}ch mode=${result.mode}",
             )
         } else {
             log("transport/lan: deliver failed: ${result.error}")
@@ -175,8 +169,7 @@ class BridgeServer(
     }
 
     /** 常量时间比较，避免时序侧信道。两侧先摘要成定长，长度差异也不泄露。 */
-    private fun authorize(key: String): Boolean =
-        MessageDigest.isEqual(expectedKeyDigest, sha256(key))
+    private fun authorize(key: String): Boolean = MessageDigest.isEqual(expectedKeyDigest, sha256(key))
 
     private fun send(conn: WebSocket, frame: Frame) {
         runCatching { conn.send(Protocol.encode(frame)) }
@@ -189,8 +182,7 @@ class BridgeServer(
         return bytes.joinToString(separator = "") { byte -> "%02x".format(byte) }
     }
 
-    private fun remoteOrigin(conn: WebSocket): String =
-        conn.remoteSocketAddress?.address?.hostAddress ?: UNKNOWN_ORIGIN
+    private fun remoteOrigin(conn: WebSocket): String = conn.remoteSocketAddress?.address?.hostAddress ?: UNKNOWN_ORIGIN
 
     private companion object {
         const val SESSION_BYTES = 16
@@ -202,25 +194,20 @@ class BridgeServer(
         const val FRAME_OVERHEAD_CHARS = 512
 
         /**
-         * 单帧字符上限。**从正文上限派生**，不再各自拍一个数：
-         * `Envelope.MAX_BODY_LENGTH × 最坏转义膨胀 + 信封开销`。
-         *
-         * 老实现写死 8×1024，比「合法正文最坏展开后的大小」还小，会把合法信封误拒（见审查 R-08）。
+         * 单帧字符上限，**从正文上限派生**：`Envelope.MAX_BODY_LENGTH × 最坏转义膨胀 + 信封开销`。
+         * 拍一个固定值（如 8×1024）会比合法正文最坏展开还小，把合法信封误拒（见审查 R-08）。
          */
         const val MAX_FRAME_CHARS =
             Envelope.MAX_BODY_LENGTH * JSON_MAX_ESCAPE_EXPANSION + FRAME_OVERHEAD_CHARS
 
         const val UNKNOWN_ORIGIN = "?"
 
-        fun sha256(value: String): ByteArray =
-            MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray())
+        fun sha256(value: String): ByteArray = MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray())
 
         /** 只保留后 4 位，足以区分号码又不泄露完整身份。 */
-        fun maskSender(from: String): String =
-            if (from.length <= 4) "*".repeat(4) else "*".repeat(from.length - 4) + from.takeLast(4)
+        fun maskSender(from: String): String = if (from.length <= 4) "*".repeat(4) else "*".repeat(from.length - 4) + from.takeLast(4)
 
         /** 只报位数，绝不写验证码本身。 */
-        fun describeCode(code: String?): String =
-            if (code.isNullOrEmpty()) "-" else "${code.length}d"
+        fun describeCode(code: String?): String = if (code.isNullOrEmpty()) "-" else "${code.length}d"
     }
 }

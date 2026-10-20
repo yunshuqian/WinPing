@@ -3,10 +3,8 @@ package io.winping.desktop.sink
 import io.winping.core.Envelope
 
 /**
- * 「落地」端口：信封到达后写到哪里去。
- *
- * 桌面端是无状态落地端（ADR-001），不做任何业务判断 —— 验证码已在手机端
- * 提取并固化进 [Envelope.code]。这里只决定"复制什么"和"记在哪里"。
+ * 「落地」端口：信封到达后写到哪里去。桌面端只决定"复制什么"和"记在哪里"，
+ * 不做业务判断 —— 验证码已在手机端提取并固化进 [Envelope.code]。
  */
 interface Sink {
     val name: String
@@ -30,14 +28,9 @@ data class LandResult(
 }
 
 /**
- * 依次调用多个落地器。全部失败才算失败 —— 历史写失败不该让剪贴板白白写了。
- * 回传给手机的 [LandResult] 优先取真正写了剪贴板的那个，避免 ACK 里的 mode 失真。
- *
- * 但**部分失败必须可见**：之前剪贴板成功就直接吞掉历史写失败，日志里毫无痕迹，
- * 线上查"为什么历史没记录"时会一无所获。
- *
- * 另一种必须可见的情况：**没有任何落地器报告 `copied = true`**。此时 ACK 仍会回
- * `stored = true`，手机端据此出队 —— 也就是说消息被「确认落地」了，却没进剪贴板。
+ * 依次调用多个落地器，全部失败才算失败。回传给手机的 [LandResult] 优先取真正写了剪贴板的那个。
+ * **部分失败必须留日志**（否则历史写失败无痕迹）；**无人 `copied = true` 也必须告警** ——
+ * 此时 ACK 仍回 `stored = true`，手机端会出队，消息却没进剪贴板。
  */
 class CompositeSink(
     private val sinks: List<Sink>,
@@ -66,11 +59,11 @@ class CompositeSink(
 
         val result = clipboardResult ?: fallback ?: LandResult.failed(firstError ?: "all sinks failed")
 
-        // 成功但没人真正复制：ACK 会让手机端出队，而用户拿不到验证码。至少要留下痕迹。
+        // 成功但没人真正复制：ACK 会让手机端出队而用户拿不到验证码，至少要留下痕迹。
         if (result.ok && clipboardResult == null) {
             log(
                 "sink/composite: no sink reported copied=true " +
-                    "(mode=${result.mode}); ACK stored=true will dequeue a message that never reached the clipboard"
+                    "(mode=${result.mode}); ACK stored=true will dequeue a message that never reached the clipboard",
             )
         }
         return result
@@ -78,15 +71,9 @@ class CompositeSink(
 }
 
 /**
- * 按 [Envelope.id] 的幂等闸门 —— 兑现 ARCHITECTURE §4.1「多通道并存时落地端按 id 幂等去重」。
- *
- * 存在的理由：ACK 可能在「桌面已落地、连接先断」时丢失，手机会重发同一条信封。
- * 没有这层就会写两次剪贴板、历史里多出一条重复记录。
- *
- * 重复 id **不重复落地，但仍然回「已存储」** —— 手机端要的是「这条已经安全落地」这个事实，
- * 它据此出队；再回一次失败只会让它永远重发。
- *
- * `seenIds` 用历史记录预热：进程重启、内存被清空之后，早先已落地的 id 仍然记得。
+ * 按 [Envelope.id] 的幂等闸门（ARCHITECTURE §4.1）：ACK 丢失导致的重发会被去重，不重复落地。
+ * 重复 id 仍回「已存储」—— 手机端据此出队，再回失败只会让它永远重发。
+ * `seenIds` 用历史记录预热，进程重启后早先已落地的 id 仍记得。
  */
 class DuplicateGuardSink(
     private val delegate: Sink,

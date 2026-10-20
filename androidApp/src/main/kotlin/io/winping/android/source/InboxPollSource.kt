@@ -9,14 +9,8 @@ import io.winping.core.RawSms
 import io.winping.core.SmsSource
 
 /**
- * 入站适配器之二：观察收件箱变更。
- *
- * 不少国产 ROM 不把 `SMS_RECEIVED` 派发给非默认短信应用，这条路径负责兜底。
- * 它和 [SmsBroadcastSource] 很可能对同一条短信各报一次，由 `core` 里的
- * [io.winping.core.Deduplicator] 统一收敛，适配器之间不需要互相知道对方。
- *
- * 冷启动时先记录当前最大 `_id` 作为基线，不回放历史短信；
- * 之后只上报基线之后新增的条目。
+ * 入站适配器之二：观察收件箱变更，兜底不派发 `SMS_RECEIVED` 的 ROM。
+ * 与 [SmsBroadcastSource] 可能重复上报，由 core 的 Deduplicator 收敛；只报基线后新增，不回放历史。
  */
 class InboxPollSource(private val context: Context) : SmsSource {
 
@@ -70,7 +64,7 @@ class InboxPollSource(private val context: Context) : SmsSource {
                             from = cursor.getString(1).orEmpty(),
                             body = body,
                             receivedAt = cursor.getLong(3),
-                        )
+                        ),
                     )
                 }
                 if (id > baseline) baseline = id

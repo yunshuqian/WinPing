@@ -1,20 +1,14 @@
 package io.winping.core
 
+import kotlinx.serialization.SerializationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
-import kotlinx.serialization.SerializationException
 
 /**
- * 锁定 wire 契约。
- *
- * `protocol/envelope.schema.json` 不是 Gradle 模块、也没被构建引用（见审查 R-07），
- * 它只能是**参考文档**；真正可执行的约束在这份代码里。于是这里显式声明
- * 「文档与代码必须一致的那几个数」，改任何一边都得同时改另一边。
- *
- * 刻意不引入 JSON Schema 校验库：ADR-003 不引入第三方框架，为了校验一个文档
- * 而新增依赖与收益不成比例。
+ * 锁定 wire 契约。schema 只是参考文档（R-07），真正可执行的约束在本测试里；
+ * 「文档与代码必须一致的数值」在此显式声明，改任一边须同步另一边。
  */
 class EnvelopeTest {
 

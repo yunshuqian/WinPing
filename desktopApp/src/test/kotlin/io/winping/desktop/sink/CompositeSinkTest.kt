@@ -8,10 +8,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * 落地链的三态聚合 —— 这块是「事故已经真实发生过」又完全没有用例的部分（见审查 R-17）：
- * 手机端靠 `stored` 出队，所以「什么时候算成功」必须被钉死。
- *
- * 全部纯逻辑，不碰 AWT 剪贴板、不碰 socket，因此可在 CI 里稳定运行。
+ * 落地链的三态聚合：手机端靠 `stored` 出队，「什么时候算成功」必须被钉死（见审查 R-17）。
+ * 全部纯逻辑，不碰 AWT 剪贴板/ socket，CI 可稳定运行。
  */
 class CompositeSinkTest {
 
@@ -73,7 +71,7 @@ class CompositeSinkTest {
         val result = sink.deliver(envelope())
 
         assertTrue(result.ok)
-        // 部分失败必须可见：以前这里被静默吞掉，线上查"历史为什么没记录"一无所获
+        // 部分失败必须留下日志，否则线上查"历史为什么没记录"一无所获
         assertContains(logs, "sink/history failed: disk full")
     }
 
@@ -96,8 +94,7 @@ class CompositeSinkTest {
 
     @Test
     fun 全ok但无人复制时仍返回成功同时留下告警() {
-        // R-34：`ok` 与 `copied` 解耦前，这条路径会让手机端出队，而用户根本拿不到验证码。
-        // 现在至少留下可查的痕迹。
+        // R-34：`ok` 与 `copied` 解耦后，此路径仍返回成功，但必须留下可查痕迹（手机端会出队）。
         val logs = mutableListOf<String>()
         val sink = CompositeSink(
             sinks = listOf(FakeSink("history", copied = false)),
@@ -120,9 +117,7 @@ class CompositeSinkTest {
     }
 }
 
-/**
- * 幂等闸门：兑现 ARCHITECTURE §4.1「多通道并存时落地端按 id 幂等去重」（见审查 R-02）。
- */
+/** 幂等闸门测试（ARCHITECTURE §4.1，见审查 R-02）。 */
 class DuplicateGuardSinkTest {
 
     private fun envelope(id: String) = Envelope(
@@ -191,8 +186,11 @@ class DuplicateGuardSinkTest {
             var attempts = 0
             override fun deliver(envelope: Envelope): LandResult {
                 attempts++
-                return if (attempts == 1) LandResult.failed("disk full")
-                else LandResult(copied = true, mode = "CODE")
+                return if (attempts == 1) {
+                    LandResult.failed("disk full")
+                } else {
+                    LandResult(copied = true, mode = "CODE")
+                }
             }
         }
         val sink = DuplicateGuardSink(flaky)

@@ -2,12 +2,7 @@ package io.winping.desktop.transport
 
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * 按来源地址统计鉴权失败次数，超限后临时锁定。
- *
- * 没有它的话，同一网段的人可以无限次试配对密钥 —— 再长的密钥也扛不住字典爆破。
- * 这里用最朴素的滑动计数 + 定长锁定期，够用且不引入额外依赖。
- */
+/** 按来源地址统计鉴权失败次数，超限后临时锁定 —— 防止同网段无限次试配对密钥。 */
 class AttemptTracker(
     private val maxFailures: Int = DEFAULT_MAX_FAILURES,
     private val lockoutMs: Long = DEFAULT_LOCKOUT_MS,

@@ -1,11 +1,6 @@
 package io.winping.core
 
-/**
- * 核心层对外声明的端口（依赖倒置）。
- *
- * `commonMain` 不依赖任何平台 API，因此下面这些接口可以被纯单元测试直接实现；
- * 具体技术细节（Android 广播、JVM 剪贴板、文件 I/O）全部在适配器层补齐。
- */
+/** 核心层对外声明的端口（依赖倒置）。平台细节在适配器层补齐。 */
 
 /** 一条尚未加工的外部消息（短信 / 通知 / 收件箱条目）。 */
 data class RawSms(
@@ -14,23 +9,14 @@ data class RawSms(
     val receivedAt: Long,
 )
 
-/**
- * 入站来源端口。广播、收件箱、通知读取等都是它的适配器。
- * 适配器的唯一职责是「把外部事件翻译成 [RawSms]」，不做任何业务判断。
- */
+/** 入站来源端口。适配器只把外部事件翻译成 [RawSms]，不做业务判断。 */
 interface SmsSource {
     val name: String
     fun start(onMessage: (RawSms) -> Unit)
     fun stop()
 }
 
-/**
- * 一次发送的结果。
- *
- * 刻意不设 `Sent(acked = false)` 这种自相矛盾的状态 —— 那正是丢消息的温床：
- * 调用方一旦只看外层类型就把它当成功处理，对端没落地的消息就被出队了。
- * 三种结果语义互斥，调用方必须逐个分支处理。
- */
+/** 一次发送的结果。三种语义互斥，调用方必须逐分支处理，不可只看外层类型。 */
 sealed interface SendResult {
     /** 对端已确认落地，消息可以出队。[copiedMode] 是桌面端实际复制的内容类型。 */
     data class Acked(val copiedMode: String = "") : SendResult
@@ -43,18 +29,13 @@ sealed interface SendResult {
 }
 
 /**
- * 出站传输端口。局域网 WebSocket 与未来的云端中转都是它的适配器，彼此平级。
- *
- * 注意两者的网络拓扑是相反的：局域网里桌面是服务端，云端里桌面是客户端。
- * 因此这里只暴露「连上、发一条、关掉」的语义，绝不假设谁监听谁。
+ * 出站传输端口。局域网 WebSocket 与云端中转平级。
+ * 两者拓扑相反（LAN 桌面是服务端、云端是客户端），故不假设谁监听谁。
  */
 interface Transport {
     val name: String
 
-    /**
-     * 本适配器实际走的通道（写进 [Envelope.route]）。由适配器自己声明，
-     * 而不是让创建信封的一方去猜一个默认值 —— 否则云端落地时会静默说谎。
-     */
+    /** 本适配器实际走的通道，写进 [Envelope.route]。由适配器自己声明。 */
     val route: String
 
     /** 建立连接并完成鉴权，失败抛异常。 */
@@ -68,10 +49,8 @@ interface Transport {
 }
 
 /**
- * 出站队列的持久化端口。实现可以是 JSONL 文件 / SQLite / 纯内存。
- *
- * [loadSeq] / [saveSeq] 是 **seq 高水位**，刻意独立于队列内容：队列全部 ACK 后文件为空，
- * 若只能从「尚未 ACK 的条目」反推 seq，重启即归零 → `id` 复用 → 桌面端 key 冲突。
+ * 出站队列的持久化端口。
+ * [loadSeq] / [saveSeq] 是 seq 高水位，刻意独立于队列内容：队列清空后仍须保留，否则重启 seq 归零、`id` 复用。
  */
 interface OutboxStore {
     suspend fun load(): List<Envelope>

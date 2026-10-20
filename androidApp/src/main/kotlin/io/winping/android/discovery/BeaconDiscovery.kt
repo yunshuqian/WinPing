@@ -11,13 +11,8 @@ import java.net.SocketAddress
 import java.net.SocketTimeoutException
 
 /**
- * 局域网自动发现 —— 桌面端 UDP 信标的接收方（审查 R-10 里缺的那一半）。
- *
- * 只做**按需监听**：用户点「自动发现」时开一次 socket，收到一个可信信标就立刻收工。
- * 不做常驻监听 —— 常驻要么挂在前台服务里、要么自起后台线程，都不是这个便利层配付的成本。
- *
- * 主机一律取**数据报的源地址**，不采信载荷里的 `host`：桌面端默认绑 `0.0.0.0`，
- * 载荷里就是个通配地址，照着连必然连不上。
+ * 局域网自动发现：按需监听桌面端 UDP 信标，收到可信信标即返回（审查 R-10）。
+ * 主机取数据报源地址，不采信载荷里的 `host` —— 桌面端绑 0.0.0.0，照着通配地址连不上。
  */
 class BeaconDiscovery(
     private val port: Int = ProtocolDefaults.BEACON_PORT,
@@ -63,7 +58,7 @@ class BeaconDiscovery(
         const val POLL_TIMEOUT_MS = 500
         const val DEFAULT_TOTAL_TIMEOUT_MS = 5_000L
 
-        /** 信标只带定位信息，一帧远小于这个值；超出的数据报直接丢弃。 */
+        /** 信标一帧远小于此值，超大数据报直接丢弃。 */
         const val MAX_PACKET_BYTES = 1024
     }
 }

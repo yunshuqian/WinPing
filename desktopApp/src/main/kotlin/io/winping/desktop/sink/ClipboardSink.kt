@@ -6,10 +6,7 @@ import java.awt.datatransfer.StringSelection
 
 /**
  * 把验证码写进系统剪贴板。
- *
- * 复制模式：
- *  - [MODE_CODE]（默认）：只复制验证码，识别不到时回退到整条正文；
- *  - [MODE_MESSAGE]：始终复制整条正文。
+ * [MODE_CODE]（默认）复制验证码，识别不到时回退整条正文；[MODE_MESSAGE] 始终复制整条正文。
  */
 class ClipboardSink(private val mode: String = MODE_CODE) : Sink {
 
