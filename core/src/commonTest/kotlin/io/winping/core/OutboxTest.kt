@@ -2,6 +2,7 @@ package io.winping.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -13,22 +14,59 @@ import kotlinx.coroutines.test.runTest
  */
 class OutboxTest {
 
+    /**
+     * append 语义（不是按 id 覆盖）：真实实现是盲目追加行，测试替身必须一致，
+     * 否则会掩盖 `id` 复用这类问题（见审查 R-33②）。
+     *
+     * `seqHigh` 独立于队列内容，对应真实实现的 `outbox.seq` 高水位文件。
+     */
     private class InMemoryStore : OutboxStore {
-        val items = LinkedHashMap<String, Envelope>()
-        override suspend fun load(): List<Envelope> = items.values.toList()
+        val items = mutableListOf<Envelope>()
+        var seqHigh: Long = 0L
+
+        override suspend fun load(): List<Envelope> = items.toList()
+
         override suspend fun append(envelope: Envelope) {
-            items[envelope.id] = envelope
+            items += envelope
         }
 
         override suspend fun remove(id: String) {
-            items.remove(id)
+            items.removeAll { it.id == id }
         }
+
+        override suspend fun loadSeq(): Long = seqHigh
+
+        override suspend fun saveSeq(seq: Long) {
+            seqHigh = seq
+        }
+    }
+
+    /** 可以在下一次 append 时抛异常的替身，用来验证「落盘失败」这条路径。 */
+    private class FailingStore(
+        private val delegate: OutboxStore,
+        var failNextAppend: Boolean = false,
+    ) : OutboxStore {
+        override suspend fun load() = delegate.load()
+
+        override suspend fun append(envelope: Envelope) {
+            if (failNextAppend) throw IllegalStateException("simulated disk failure")
+            delegate.append(envelope)
+        }
+
+        override suspend fun remove(id: String) = delegate.remove(id)
+
+        override suspend fun loadSeq() = delegate.loadSeq()
+
+        override suspend fun saveSeq(seq: Long) = delegate.saveSeq(seq)
     }
 
     private val store = InMemoryStore()
 
-    private fun outbox(deviceId: String = "android-1") = Outbox(
-        store = store,
+    private fun outbox(
+        deviceId: String = "android-1",
+        target: OutboxStore = store,
+    ) = Outbox(
+        store = target,
         extractor = ScoringCodeExtractor(),
         dedup = Deduplicator(),
         clock = Clock { 1_760_000_000_000L },
@@ -67,6 +105,39 @@ class OutboxTest {
         val third = outbox().ingest(RawSms("106", "验证码 333333", 3_000L))
 
         assertEquals(3L, third!!.seq)
+    }
+
+    @Test
+    fun 队列清空后重启seq仍不归零() = runTest {
+        // 这是 R-01 的核心场景：老实现只从「尚未 ACK 的条目」反推 seq，
+        // 队列全部 ACK → 文件为空 → 重启后 seq 从 0 起 → id 复用 → 桌面端 key 冲突崩溃。
+        val first = outbox().ingest(RawSms("106", "验证码 111111", 1_000L))!!
+        outbox().ack(first.id)
+        assertTrue(store.items.isEmpty())
+
+        val second = outbox().ingest(RawSms("106", "验证码 222222", 2_000L))!!
+
+        assertEquals(2L, second.seq)
+        assertEquals("android-1-2", second.id)
+    }
+
+    @Test
+    fun 落盘失败时不推进seq也不记判重() = runTest {
+        val target = InMemoryStore()
+        val failing = FailingStore(target)
+        val outbox = outbox(target = failing)
+
+        failing.failNextAppend = true
+        assertFailsWith<IllegalStateException> {
+            outbox.ingest(RawSms("106", "验证码 111111", 1_000L))
+        }
+
+        // 判重没有记下这条：来源重放同一条时会再试一次，而不是被静默吞掉（见审查 R-04）
+        failing.failNextAppend = false
+        val retried = outbox.ingest(RawSms("106", "验证码 111111", 1_000L))
+
+        assertNotNull(retried)
+        assertEquals(1L, retried.seq)
     }
 
     @Test
@@ -109,8 +180,9 @@ class OutboxTest {
 
     @Test
     fun 识别不到验证码时code为null() = runTest {
-        val envelope = outbox().ingest(RawSms("106", "您的订单 2024031812345 已发货", 1_000L))!!
+        val envelope = outbox().ingest(RawSms("106", "您的订单 2024031812345 已发货", 1_000L))
 
+        assertNotNull(envelope)
         assertNull(envelope.code)
     }
 
@@ -120,5 +192,20 @@ class OutboxTest {
             .ingest(RawSms("106", "验证码 111111", 1_000L))!!
 
         assertEquals("android-xyz", envelope.deviceId)
+    }
+
+    @Test
+    fun route由组装根按选中的传输写入() = runTest {
+        // `route` 不再由 Envelope 的默认值假定，而是由实际适配器决定（见审查 R-20）
+        val envelope = Outbox(
+            store = store,
+            extractor = ScoringCodeExtractor(),
+            dedup = Deduplicator(),
+            clock = Clock { 1_760_000_000_000L },
+            deviceId = "android-1",
+            route = Envelope.ROUTE_CLOUD,
+        ).ingest(RawSms("106", "验证码 111111", 1_000L))!!
+
+        assertEquals(Envelope.ROUTE_CLOUD, envelope.route)
     }
 }

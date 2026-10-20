@@ -15,15 +15,23 @@ class JsonlOutboxStoreTest {
     /** 内存版 TextFile，测试不用碰真实磁盘。 */
     private class FakeTextFile : TextFile {
         val lines = mutableListOf<String>()
+        var rewrites = 0
+
         override fun readLines(): List<String> = lines.toList()
+
         override fun appendLine(line: String) {
             lines += line
         }
 
         override fun rewrite(newLines: List<String>) {
+            rewrites++
             lines.clear()
             lines += newLines
         }
+    }
+
+    private class Files(val queue: FakeTextFile, val seq: FakeTextFile) {
+        fun store() = JsonlOutboxStore(queue, seq)
     }
 
     private fun envelope(seq: Long, id: String = "d-$seq") = Envelope(
@@ -38,7 +46,7 @@ class JsonlOutboxStoreTest {
 
     @Test
     fun 追加后可读回() = runTest {
-        val store = JsonlOutboxStore(FakeTextFile())
+        val store = Files(FakeTextFile(), FakeTextFile()).store()
         store.append(envelope(1))
         store.append(envelope(2))
 
@@ -47,7 +55,7 @@ class JsonlOutboxStoreTest {
 
     @Test
     fun 移除指定条目且保持其余不变() = runTest {
-        val store = JsonlOutboxStore(FakeTextFile())
+        val store = Files(FakeTextFile(), FakeTextFile()).store()
         store.append(envelope(1))
         store.append(envelope(2))
         store.append(envelope(3))
@@ -58,20 +66,66 @@ class JsonlOutboxStoreTest {
     }
 
     @Test
+    fun 移除未命中的id不会重写文件() = runTest {
+        // 老实现无论删没删掉都会重写一遍整份文件：队列全 ACK 完还要再空写一次（见审查 R-29）
+        val files = Files(FakeTextFile(), FakeTextFile())
+        val store = files.store()
+        store.append(envelope(1))
+        store.append(envelope(2))
+        store.remove("d-2") // 命中一次，重写计数 +1
+        val afterHit = files.queue.rewrites
+
+        store.remove("d-2") // 再删同一条：已经没有了
+
+        assertEquals(afterHit, files.queue.rewrites)
+        assertEquals(listOf(1L), store.load().map { it.seq })
+    }
+
+    @Test
+    fun seq高水位独立于队列内容持久化() = runTest {
+        // R-01：队列 ACK 完会被重写成空文件，高水位必须留在**另一个文件**里
+        val files = Files(FakeTextFile(), FakeTextFile())
+        val first = files.store()
+        first.append(envelope(1))
+        first.saveSeq(1)
+        first.remove("d-1")
+        assertTrue(first.load().isEmpty())
+
+        // 模拟进程重启：同一个目录、新的 store 实例
+        val second = files.store()
+
+        assertEquals(1L, second.loadSeq())
+        assertTrue(second.load().isEmpty())
+    }
+
+    @Test
+    fun 未发放过seq时高水位为零() = runTest {
+        val store = Files(FakeTextFile(), FakeTextFile()).store()
+
+        assertEquals(0L, store.loadSeq())
+    }
+
+    @Test
     fun 坏行被跳过不影响整体() = runTest {
-        val file = FakeTextFile()
-        file.lines += "not a valid json"
-        file.lines += Envelope.encode(envelope(7))
-        file.lines += "{ broken"
+        val files = Files(FakeTextFile(), FakeTextFile())
+        files.queue.lines += "not a valid json"
+        files.queue.lines += Envelope.encode(envelope(7))
+        files.queue.lines += "{ broken"
 
-        val store = JsonlOutboxStore(file)
+        assertEquals(listOf(7L), files.store().load().map { it.seq })
+    }
 
-        assertEquals(listOf(7L), store.load().map { it.seq })
+    @Test
+    fun 高水位文件内容损坏时按零处理() = runTest {
+        val files = Files(FakeTextFile(), FakeTextFile())
+        files.seq.lines += "not-a-number"
+
+        assertEquals(0L, files.store().loadSeq())
     }
 
     @Test
     fun 空文件返回空列表() = runTest {
-        val store = JsonlOutboxStore(FakeTextFile())
+        val store = Files(FakeTextFile(), FakeTextFile()).store()
         assertTrue(store.load().isEmpty())
     }
 }

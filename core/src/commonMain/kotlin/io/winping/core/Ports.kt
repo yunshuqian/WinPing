@@ -51,6 +51,12 @@ sealed interface SendResult {
 interface Transport {
     val name: String
 
+    /**
+     * 本适配器实际走的通道（写进 [Envelope.route]）。由适配器自己声明，
+     * 而不是让创建信封的一方去猜一个默认值 —— 否则云端落地时会静默说谎。
+     */
+    val route: String
+
     /** 建立连接并完成鉴权，失败抛异常。 */
     suspend fun connect()
 
@@ -61,11 +67,22 @@ interface Transport {
     fun close()
 }
 
-/** 出站队列的持久化端口。实现可以是 JSONL 文件 / SQLite / 纯内存。 */
+/**
+ * 出站队列的持久化端口。实现可以是 JSONL 文件 / SQLite / 纯内存。
+ *
+ * [loadSeq] / [saveSeq] 是 **seq 高水位**，刻意独立于队列内容：队列全部 ACK 后文件为空，
+ * 若只能从「尚未 ACK 的条目」反推 seq，重启即归零 → `id` 复用 → 桌面端 key 冲突。
+ */
 interface OutboxStore {
     suspend fun load(): List<Envelope>
     suspend fun append(envelope: Envelope)
     suspend fun remove(id: String)
+
+    /** 已发放过的最大 seq；从未发放过时返回 0。 */
+    suspend fun loadSeq(): Long
+
+    /** 推进高水位。只在信封确实落盘成功后调用。 */
+    suspend fun saveSeq(seq: Long)
 }
 
 /** 时钟端口，便于测试注入固定时间。 */
