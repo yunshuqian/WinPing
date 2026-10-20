@@ -30,7 +30,7 @@ WinPing/
 ```
 ┌─────────────────────────────────────────────────────────┐
 │ 入站适配器        androidApp/source/                      │
-│   SmsBroadcastSource   InboxPollSource   (未来: 通知)     │
+│   SmsBroadcastSource   InboxPollSource   NotificationSmsSource│
 └───────────────────────────┬─────────────────────────────┘
                             │ RawSms
 ┌───────────────────────────▼─────────────────────────────┐
@@ -90,7 +90,8 @@ WinPing/
 | PC→手机 | `{"type":"auth_ok","session":"…"}` / `{"type":"auth_err","reason":"…"}` | |
 | 手机→PC | `{"type":"sms","envelope":{…}}` | |
 | PC→手机 | `{"type":"ack","id":"…","stored":true,"mode":"CODE"}` | 落地成功后才回 ACK；`mode` 是桌面端实际复制的内容类型 |
-| 双向 | `{"type":"ping","at":…}` / `{"type":"pong","at":…}` | 应用层心跳 |
+
+**没有 ping / pong 帧**：两端都不发起的控制帧是死协议面，保活由 OkHttp `pingInterval` 与 TCP keepalive 承担。
 
 `stored=false` 是一个**必须区分**的信号：对端收到了但没落地（磁盘满、剪贴板被占用）。手机端把它与"连不上"同样对待——消息留在队列里重试，绝不因为"发出去了"就出队。
 
@@ -152,7 +153,7 @@ WinPing/
 | 约定 | 要求 |
 |---|---|
 | 组件来源 | **Compose Material 3**（Android 用 `compose-bom`，桌面用 JetBrains Compose） |
-| 图标 | 一律 `Icons.Outlined.*`（Material Icons Extended） |
+| 图标 | 一律 `Icons.Outlined.*`。Android 可用 Material Icons Extended；桌面端只用 `material-icons-core` 自带图标——extended 是 36MB 全集 jar，桌面端没有 R8 可裁 |
 | 主题 | `MaterialTheme` 设计变量，业务组件里不出现色值常量 |
 | 页面承载 | 不用 WebView / H5 页面承载主交互 |
 
@@ -164,3 +165,16 @@ WinPing/
 4. **新 UI 面先看 Material 3 组件够不够**。够就直接拼，不够才考虑自定义，且自定义必须复用 `MaterialTheme` 的设计变量。
 
 两端统一用 Compose，是因为 ADR-004 已经把技术栈收到 Kotlin 单语言了——再引第二套 GUI 框架是自找麻烦。
+
+## 10. 代码规范
+
+规范的**可执行真源是仓库根的 `.editorconfig` + ktlint**（`./gradlew ktlintCheck`，已进 CI），本节只是它的文字说明。两者不一致时以 `.editorconfig` 为准，并回头修订本节。
+
+| 项 | 约定 |
+|---|---|
+| 代码风格 | IntelliJ IDEA 风格（`kotlin.code.style=official`），4 空格缩进、UTF-8、行宽 140。ktlint 规则调整改 `.editorconfig`，不逐处手改格式 |
+| 注释 | **点到为止**：一句功能定位即可，能快速定位功能就行。避坑警告（删了会踩坑的）与语义契约压成一行保留；禁止历史沿革（"老实现…"）与大段设计动机叙事——动机归本文档 |
+| 注释语言 | 中文 |
+| 测试命名 | 描述式命名（反引号/中文方法名）允许，不受驼峰命名约束 |
+| Source set | `commonMain` 零平台 import（不得出现 `java.*` / `android.*`）；平台差异只进 `jvmCommonMain`；`androidMain` / `jvmMain` 保持空，直到真正分化 |
+| 契约唯一 | wire 结构（`Envelope` / `Frame` / `Beacon`）只在 `core/protocol` 定义一次；业务规则只在 `core`，适配器层不得二次实现（ADR-001） |
