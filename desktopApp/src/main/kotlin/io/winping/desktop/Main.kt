@@ -471,11 +471,13 @@ private class AutoStart(private val log: (String) -> Unit) {
                 listOf("reg", "delete", KEY, "/v", ENTRY_NAME, "/f")
             }
             val ok = ProcessBuilder(cmd).start().waitFor() == 0
-            log("autostart: " + when {
-                !ok -> "reg 命令失败"
-                enabled -> "已开启（$path）"
-                else -> "已关闭"
-            })
+            log(
+                "autostart: " + when {
+                    !ok -> "reg 命令失败"
+                    enabled -> "已开启（$path）"
+                    else -> "已关闭"
+                },
+            )
         }.onFailure { log("autostart: ${it.message}") }
     }
 
