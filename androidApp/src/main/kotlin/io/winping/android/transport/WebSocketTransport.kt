@@ -46,6 +46,10 @@ class WebSocketTransport(
     @Volatile
     private var authResult: CompletableDeferred<Boolean> = CompletableDeferred()
 
+    /** 区分「密钥被拒」与「根本连不上」：两者的排查方向完全不同。 */
+    @Volatile
+    private var authRejected = false
+
     /**
      * 连接代数，每次 [connect] 自增：旧 socket 的回调可能在途，
      * 用它判定归属，防止误 complete 新连接的 [authResult]（审查 R-16）。
@@ -60,13 +64,17 @@ class WebSocketTransport(
         close()
 
         authResult = CompletableDeferred()
+        authRejected = false
         val request = Request.Builder().url(url).build()
         socket = client.newWebSocket(request, Listener(++generation))
 
         val ok = withTimeoutOrNull(AUTH_TIMEOUT_MS) { authResult.await() } ?: false
         if (!ok) {
             close()
-            throw IllegalStateException("pairing rejected or unreachable: $url")
+            // 两种失败给出可区分的文案：密钥错该改配置，连不上该查网络/防火墙。
+            throw IllegalStateException(
+                if (authRejected) "pairing key rejected by desktop" else "unreachable within ${AUTH_TIMEOUT_MS}ms",
+            )
         }
     }
 
@@ -137,6 +145,7 @@ class WebSocketTransport(
                 is Frame.AuthOk -> authResult.complete(true)
                 is Frame.AuthErr -> {
                     Log.w(TAG, "pairing rejected: ${frame.reason}")
+                    authRejected = true
                     authResult.complete(false)
                 }
                 is Frame.Ack -> {
