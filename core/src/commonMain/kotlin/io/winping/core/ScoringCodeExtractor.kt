@@ -4,7 +4,7 @@ package io.winping.core
  * 验证码提取：候选打分，而不是「关键词后紧跟数字」的单条正则。
  *
  * 流程：
- *  1. 归一化（全角数字、夹在数字中间的分隔符）；
+ *  1. 归一化（全角数字、形如 `123-456` 的三位分组分隔符）；
  *  2. 枚举所有 4-8 位数字候选；
  *  3. 对每个候选按上下文打分（位数、位置、是否紧邻关键词、是否像订单号/年份）；
  *  4. 取最高分且超过阈值者。
@@ -76,13 +76,10 @@ class ScoringCodeExtractor(
                 append(if (ch in FULL_WIDTH_ZERO..FULL_WIDTH_NINE) '0' + (ch - FULL_WIDTH_ZERO) else ch)
             }
         }
-        // 拆掉夹在数字之间的分隔符，兼容 WhatsApp 的 123-456
-        var current = fullWidth
-        while (true) {
-            val next = SEPARATOR_BETWEEN_DIGITS.replace(current, "")
-            if (next == current) return current
-            current = next
-        }
+        // 只在「两组各三位数字」之间拆分隔符，兼容 WhatsApp 的 123-456。
+        // 不能写成「凡是夹在数字之间的分隔符都删」：那会把 2024-03-18 拼成 20240318，
+        // 凭空造出一个 8 位伪候选，把打分的输入污染掉（见审查 R-32）。
+        return SEPARATED_TRIPLET.replace(fullWidth, "$1$2")
     }
 
     private companion object {
@@ -103,7 +100,7 @@ class ScoringCodeExtractor(
 
         val CANDIDATE = Regex("(?<!\\d)(\\d{4,8})(?!\\d)")
 
-        val SEPARATOR_BETWEEN_DIGITS = Regex("(?<=\\d)[ \\-_－‑](?=\\d)")
+        val SEPARATED_TRIPLET = Regex("(?<!\\d)(\\d{3})[ \\-_－‑](\\d{3})(?!\\d)")
 
         val CONTEXT = Regex(
             "验证码|校验码|动态码|确认码|激活码|安全码|提取码|登录码|口令|" +
