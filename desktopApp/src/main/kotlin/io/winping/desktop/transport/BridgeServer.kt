@@ -1,5 +1,6 @@
 package io.winping.desktop.transport
 
+import io.winping.core.Envelope
 import io.winping.desktop.sink.LandResult
 import io.winping.desktop.sink.Sink
 import io.winping.protocol.Frame
@@ -42,8 +43,19 @@ class BridgeServer(
     @Volatile
     private var startFailure: Exception? = null
 
-    /** 预计算摘要：比较时两侧都是定长 32 字节，不再泄露密钥长度。 */
-    private val expectedKeyDigest: ByteArray = sha256(pairingKey)
+    /** 预计算摘要：比较时两侧都是定长 32 字节，不再泄露密钥长度。运行中可被 [updatePairingKey] 更换。 */
+    @Volatile
+    private var expectedKeyDigest: ByteArray = sha256(pairingKey)
+
+    /**
+     * 运行中更换配对密钥（界面「刷新密钥」）。新密钥立即对**后续握手**生效；
+     * 已鉴权的既有连接不受影响，直到它们断开重连 —— 这是刻意的：刷新不该把正在用的手机踢下线，
+     * 而是让「用户主动换钥匙」之后的新配对走新密钥。
+     */
+    fun updatePairingKey(newKey: String) {
+        require(newKey.isNotEmpty()) { "pairing key must not be empty" }
+        expectedKeyDigest = sha256(newKey)
+    }
 
     override fun onStart() {
         log("transport/lan: listening on ${bindAddress.hostString}:${bindAddress.port}$path")
@@ -93,8 +105,8 @@ class BridgeServer(
         when (frame) {
             is Frame.Auth -> handleAuth(conn, session, frame)
             is Frame.Sms -> handleSms(conn, session, frame)
-            is Frame.Ping -> send(conn, Frame.Pong(frame.at))
-            // 未知帧类型直接忽略，保证向前兼容。
+            // 未知帧类型直接忽略，保证向前兼容。鉴权前没有别的可分支类型，
+            // 这是**唯一**的入口守卫，任何新帧都不可能在未鉴权时被执行（见审查 R-30）。
             else -> Unit
         }
     }
@@ -163,10 +175,8 @@ class BridgeServer(
     }
 
     /** 常量时间比较，避免时序侧信道。两侧先摘要成定长，长度差异也不泄露。 */
-    private fun authorize(key: String): Boolean {
-        if (pairingKey.isEmpty()) return false
-        return MessageDigest.isEqual(expectedKeyDigest, sha256(key))
-    }
+    private fun authorize(key: String): Boolean =
+        MessageDigest.isEqual(expectedKeyDigest, sha256(key))
 
     private fun send(conn: WebSocket, frame: Frame) {
         runCatching { conn.send(Protocol.encode(frame)) }
@@ -185,8 +195,20 @@ class BridgeServer(
     private companion object {
         const val SESSION_BYTES = 16
 
-        /** 单帧字符上限。Envelope 侧另有 MAX_BODY_LENGTH，这是更外层的护栏。 */
-        const val MAX_FRAME_CHARS = 8 * 1024
+        /** JSON 字符串的最坏膨胀倍数：控制字符会被写成 `\uXXXX`，1 个字符变 6 个。 */
+        const val JSON_MAX_ESCAPE_EXPANSION = 6
+
+        /** 信封其余字段（id / deviceId / from / code …）与格式开销的余量。 */
+        const val FRAME_OVERHEAD_CHARS = 512
+
+        /**
+         * 单帧字符上限。**从正文上限派生**，不再各自拍一个数：
+         * `Envelope.MAX_BODY_LENGTH × 最坏转义膨胀 + 信封开销`。
+         *
+         * 老实现写死 8×1024，比「合法正文最坏展开后的大小」还小，会把合法信封误拒（见审查 R-08）。
+         */
+        const val MAX_FRAME_CHARS =
+            Envelope.MAX_BODY_LENGTH * JSON_MAX_ESCAPE_EXPANSION + FRAME_OVERHEAD_CHARS
 
         const val UNKNOWN_ORIGIN = "?"
 

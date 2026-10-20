@@ -15,7 +15,13 @@ class AttemptTracker(
     private val failures = ConcurrentHashMap<String, Int>()
     private val lockedUntil = ConcurrentHashMap<String, Long>()
 
-    fun isLocked(key: String, now: Long): Boolean = (lockedUntil[key] ?: 0L) > now
+    fun isLocked(key: String, now: Long): Boolean {
+        val until = lockedUntil[key] ?: return false
+        if (until > now) return true
+        // 锁定期已过就顺手清掉，否则这张表会随来源数无限增长（每个新 IP 一条永久记录）。
+        lockedUntil.remove(key, until)
+        return false
+    }
 
     fun recordFailure(key: String, now: Long) {
         val count = failures.merge(key, 1, Int::plus) ?: 1

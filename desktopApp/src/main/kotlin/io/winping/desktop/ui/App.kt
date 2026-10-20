@@ -11,13 +11,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Sms
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,8 +40,8 @@ import io.winping.core.Envelope
  * 不套 WebView，图标一律取自 Material Icons，禁止用 emoji 充当图标。
  * 文案统一走 [Strings]，不在 Composable 里散落字面量。
  *
- * 窗口刻意是只读的：配置仍走命令行/环境变量，避免为运行时改配置引入
- * 热重载与重启状态机。
+ * 窗口基本只读：配置仍走命令行/环境变量。唯一的运行时可变项是配对密钥 ——
+ * 「刷新密钥」换掉后立即落盘并对新连接生效，不点则保持不变（见 [onRefreshKey]）。
  */
 data class UiState(
     val status: String,
@@ -51,7 +51,7 @@ data class UiState(
 )
 
 @Composable
-fun App(state: UiState, onRefresh: () -> Unit) {
+fun App(state: UiState, onRefresh: () -> Unit, onRefreshKey: () -> Unit) {
     Scaffold { padding ->
         Column(
             modifier = Modifier
@@ -61,7 +61,7 @@ fun App(state: UiState, onRefresh: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Sms, contentDescription = null)
+                Icon(Icons.Outlined.Email, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text(Strings.APP_TITLE, style = MaterialTheme.typography.titleMedium)
             }
@@ -81,9 +81,19 @@ fun App(state: UiState, onRefresh: () -> Unit) {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ConfigRow(Icons.Outlined.Lan, Strings.LABEL_LISTEN, state.listen)
+                    ConfigRow(Icons.Outlined.Settings, Strings.LABEL_LISTEN, state.listen)
                     HorizontalDivider()
-                    ConfigRow(Icons.Outlined.Key, Strings.LABEL_PAIRING_KEY, state.pairingKey)
+                    ConfigRow(Icons.Outlined.Lock, Strings.LABEL_PAIRING_KEY, state.pairingKey)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        OutlinedButton(onClick = onRefreshKey) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(Strings.ACTION_REFRESH_KEY)
+                        }
+                    }
                 }
             }
 
@@ -93,7 +103,7 @@ fun App(state: UiState, onRefresh: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.History, contentDescription = null)
+                    Icon(Icons.AutoMirrored.Outlined.List, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(Strings.SECTION_RECENT, style = MaterialTheme.typography.titleSmall)
                 }
@@ -107,7 +117,7 @@ fun App(state: UiState, onRefresh: () -> Unit) {
             if (state.entries.isEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        Icons.Outlined.Inbox,
+                        Icons.Outlined.MailOutline,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.outline,
                     )
@@ -132,7 +142,7 @@ fun App(state: UiState, onRefresh: () -> Unit) {
                                 Text(entry.code?.takeIf { it.isNotBlank() } ?: entry.body)
                             },
                             leadingContent = {
-                                Icon(Icons.Outlined.Sms, contentDescription = null)
+                                Icon(Icons.Outlined.Email, contentDescription = null)
                             },
                         )
                         HorizontalDivider()

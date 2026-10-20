@@ -15,7 +15,21 @@ object Strings {
     const val SECTION_RECENT = "最近同步"
 
     const val ACTION_REFRESH = "刷新"
+    const val ACTION_REFRESH_KEY = "刷新密钥"
     const val ACTION_OK = "知道了"
+
+    /** 端口被占用时的交互式对话框。 */
+    const val PORT_DIALOG_TITLE = "监听端口被占用"
+    const val PORT_DIALOG_LABEL = "新端口"
+    const val PORT_DIALOG_ACTION_USE = "使用新端口重启"
+    const val PORT_DIALOG_ACTION_EXIT = "不用了，退出"
+
+    fun portOccupied(addr: String, reason: String): String =
+        "无法监听 $addr。\n原因：$reason\n请输入一个未被占用的新端口，桌面端会用它重启。\n" +
+            "注意：换端口后手机端「桌面端地址」也要同步改（或重新点一次自动发现）。"
+
+    fun portInvalid(raw: String): String = "「$raw」不是有效端口，请输入 1–65535 的数字。"
+    const val PORT_STILL_OCCUPIED = "该端口也被占用，请换一个。"
 
     const val EMPTY_HISTORY = "暂无同步记录"
 
@@ -29,20 +43,11 @@ object Strings {
         "检测到已有一个 WinPing 桌面端实例在运行，本次启动已退出。\n" +
             "请在任务栏切到已有窗口，或先关闭它再重新启动。"
 
-    const val NOTICE_BIND_FAILED_TITLE = "监听端口被占用，WinPing 未启动"
-
-    /** 绑定失败（多为端口被别的程序占用）的说明。 */
-    fun bindFailed(addr: String, reason: String): String =
-        "无法监听 $addr，本次启动已退出。\n原因：$reason\n" +
-            "请先关闭占用该端口的程序，或用 -port 换一个端口后重试。"
-
     /** 空值占位符。 */
     const val BLANK = "—"
 
     fun running(listen: String, uptimeSeconds: Long): String =
         "$STATUS_RUNNING · $STATUS_LISTEN $listen · $STATUS_UPTIME ${uptimeSeconds}s"
-
-    fun recentSection(limit: Int): String = "$SECTION_RECENT（最多 $limit 条）"
 
     fun historyItem(seq: Long, from: String): String = "#$seq  $from"
 }

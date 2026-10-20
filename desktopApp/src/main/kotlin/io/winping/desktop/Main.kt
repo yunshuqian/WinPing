@@ -3,10 +3,13 @@ package io.winping.desktop
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
@@ -14,11 +17,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberDialogState
 import androidx.compose.ui.window.rememberWindowState
 import io.winping.core.ProtocolDefaults
 import io.winping.desktop.sink.ClipboardSink
@@ -26,6 +32,8 @@ import io.winping.desktop.sink.HistorySink
 import io.winping.desktop.ui.App
 import io.winping.desktop.ui.Strings
 import kotlinx.coroutines.delay
+import java.net.InetSocketAddress
+import java.net.ServerSocket
 
 /**
  * WinPing 桌面端入口。
@@ -41,9 +49,10 @@ import kotlinx.coroutines.delay
 fun main(args: Array<String>) {
     val options = parseArgs(args)
 
-    // 密钥优先级：命令行 > 环境变量 > 首次运行自动生成的持久化密钥。
+    // 密钥优先级：命令行 > 环境变量 > 已落盘（没有就首次生成）。
+    // 显式给的也会落盘，避免「-key 调试完、改双击就配不上手机」（进度 10-20 §九#6）；
     // 最后一档是为了「双击 exe 就能用」—— 没有它，缺参数时会静默退出、界面都看不到。
-    val pairingKey = options[OPT_KEY] ?: System.getenv(ENV_KEY) ?: Config.loadOrCreatePairingKey()
+    val pairingKey = Config.resolvePairingKey(options[OPT_KEY] ?: System.getenv(ENV_KEY))
 
     val cfg = Config(
         listenHost = options[OPT_HOST] ?: Config.DEFAULT_HOST,
@@ -69,34 +78,46 @@ fun main(args: Array<String>) {
     }
     val instanceLock = (lockResult as? LockResult.Held)?.lock
 
-    val daemon = DesktopApp(cfg) { message -> println("winping: $message") }
-
-    // 绑定失败要明确失败并退出，不能开个窗口假装在跑（进度 10-20 A.1）。
-    val startup = daemon.start()
-    if (startup is StartOutcome.BindFailed) {
-        instanceLock?.release()
-        println("winping: 监听 ${listenAddress(cfg)} 失败：${startup.reason}")
-        showNotice(
-            Strings.NOTICE_BIND_FAILED_TITLE,
-            Strings.bindFailed(listenAddress(cfg), startup.reason),
-        )
-        return
+    // 绑定失败不再直接退出：弹窗让用户输入一个可用的新端口，用它重启（进度 10-20 §六.A.1 的后续改进）。
+    // 单实例锁全程持有，直到真正退出才释放。
+    //
+    // 重试循环放在 Compose 之外：application{} 的事件循环在「窗口数为 0」时就会结束
+    //（Compose 1.7），启动/换端口的空窗期会误触发退出，所以循环必须由 main 自己驱动；
+    // 弹窗轮次用 application(exitProcessOnExit = false)，关窗只结束那一轮循环、不杀进程。
+    var activeCfg = cfg
+    var daemon: DesktopApp? = null
+    while (daemon == null) {
+        val candidate = DesktopApp(activeCfg) { message -> println("winping: $message") }
+        when (val outcome = candidate.start()) {
+            is StartOutcome.Ready -> daemon = candidate
+            is StartOutcome.BindFailed -> {
+                candidate.stop()
+                val newPort = promptNewPort(listenAddress(activeCfg), outcome.reason)
+                if (newPort == null) {
+                    // 用户选择退出（「不用了，退出」或直接关窗）
+                    instanceLock?.release()
+                    return
+                }
+                activeCfg = activeCfg.copy(listenPort = newPort)
+            }
+        }
     }
+    val startedDaemon = daemon
 
     application {
-        var state by remember { mutableStateOf(daemon.snapshot()) }
+        var state by remember { mutableStateOf(startedDaemon.snapshot()) }
 
         // 定时刷新状态与历史；UI 是观察者，不驱动业务。
         LaunchedEffect(Unit) {
             while (true) {
-                state = daemon.snapshot()
+                state = startedDaemon.snapshot()
                 delay(REFRESH_INTERVAL_MS)
             }
         }
 
         Window(
             onCloseRequest = {
-                daemon.stop()
+                startedDaemon.stop()
                 exitApplication()
             },
             title = "WinPing",
@@ -105,13 +126,95 @@ fun main(args: Array<String>) {
             MaterialTheme {
                 App(
                     state = state,
-                    onRefresh = { state = daemon.snapshot() },
+                    onRefresh = { state = startedDaemon.snapshot() },
+                    onRefreshKey = {
+                        startedDaemon.refreshPairingKey()
+                        state = startedDaemon.snapshot()
+                    },
                 )
             }
         }
     }
 
     instanceLock?.release()
+}
+
+/**
+ * 端口被占用时的交互式处理：让用户输入新端口，校验有效且未被占用后才返回。
+ *
+ * 返回 null 表示用户放弃（「不用了，退出」或直接关窗），上层据此退出进程。
+ *
+ * 每次弹窗是一轮独立的 `application(exitProcessOnExit = false)`：关窗只结束本轮
+ * 事件循环、把控制权还给 [main] 的重试循环，**不终止进程**。默认的
+ * `exitProcessOnExit = true` 会在窗口全关时 `exitProcess(0)` —— 那正是第一版
+ * 「点重启就闪退」的根因；而 Swing 对话框在 skiko 环境下内容区黑屏，也不可用。
+ */
+private fun promptNewPort(failedAddress: String, reason: String): Int? {
+    val result = java.util.concurrent.atomic.AtomicReference<Int?>(null)
+    application(exitProcessOnExit = false) {
+        DialogWindow(
+            onCloseRequest = ::exitApplication,
+            title = Strings.PORT_DIALOG_TITLE,
+            state = rememberDialogState(size = DpSize(480.dp, 400.dp)),
+            resizable = false,
+        ) {
+            MaterialTheme {
+                var text by remember { mutableStateOf("") }
+                var error by remember { mutableStateOf<String?>(null) }
+
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Text(
+                        Strings.portOccupied(failedAddress, reason),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = {
+                            text = it
+                            error = null
+                        },
+                        label = { Text(Strings.PORT_DIALOG_LABEL) },
+                        isError = error != null,
+                        supportingText = { error?.let { Text(it) } },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        TextButton(onClick = ::exitApplication) { Text(Strings.PORT_DIALOG_ACTION_EXIT) }
+                        Button(onClick = {
+                            val port = text.trim().toIntOrNull()
+                            if (port == null || port !in 1..65535) {
+                                error = Strings.portInvalid(text)
+                                return@Button
+                            }
+                            // 与 BridgeServer 同条件的预检：这里 bind 不过，重启也必然失败。
+                            if (!isPortFree(port)) {
+                                error = Strings.PORT_STILL_OCCUPIED
+                                return@Button
+                            }
+                            result.set(port)
+                            exitApplication()
+                        }) { Text(Strings.PORT_DIALOG_ACTION_USE) }
+                    }
+                }
+            }
+        }
+    }
+    return result.get()
+}
+
+/** 端口可用性预检：能用与 BridgeServer 相同方式绑定才算可用（Bound 态占用也会被拦下）。 */
+private fun isPortFree(port: Int): Boolean = try {
+    ServerSocket().use { it.bind(InetSocketAddress(port)) }
+    true
+} catch (_: Exception) {
+    false
 }
 
 /** 单实例获取结果：持有 / 已有实例 / 锁不可用。 */
@@ -145,6 +248,7 @@ private fun showNotice(title: String, body: String) {
         DialogWindow(
             onCloseRequest = ::exitApplication,
             title = title,
+            state = rememberDialogState(size = DpSize(420.dp, 260.dp)),
             resizable = false,
         ) {
             MaterialTheme {
