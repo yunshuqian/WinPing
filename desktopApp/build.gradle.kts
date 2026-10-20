@@ -40,9 +40,18 @@ compose.desktop {
     application {
         mainClass = "io.winping.desktop.MainKt"
 
-        // 只编 C1（不跑 C2），省掉启动期的 JIT 编译开销；
-        // 这是个 IO/UI 型小程序，峰值算力用不上，冷启动更值钱。
-        jvmArgs += listOf("-XX:TieredStopAtLevel=1")
+        // 压小堆 + 串行 GC + 少编译线程：JVM 默认按大机器给 8G 堆上限并拉起一票 G1 线程。
+        // 只编 C1 不跑 C2，省启动期 JIT；IO/UI 小程序的峰值算力用不上。
+        jvmArgs += listOf(
+            "-XX:TieredStopAtLevel=1",
+            "-Xms16m",
+            "-Xmx128m",
+            "-XX:+UseSerialGC",
+            "-XX:MinHeapFreeRatio=10",
+            "-XX:MaxHeapFreeRatio=30",
+            "-XX:MaxMetaspaceSize=128m",
+            "-XX:CICompilerCount=2",
+        )
 
         nativeDistributions {
             packageName = "WinPing"

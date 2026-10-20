@@ -15,9 +15,17 @@ import java.net.NetworkInterface
 class UdpBeacon(
     private val port: Int,
     private val payload: String,
-    private val everyMs: Long = ProtocolDefaults.BEACON_INTERVAL_MS,
+    everyMs: Long = ProtocolDefaults.BEACON_INTERVAL_MS,
     private val log: (String) -> Unit = {},
 ) {
+
+    /** 广播间隔，低占用模式下由上层调慢；[run] 每轮重取，改完下一轮即生效。 */
+    @Volatile
+    private var intervalMs: Long = everyMs
+
+    fun setIntervalMs(ms: Long) {
+        intervalMs = ms
+    }
 
     @Volatile
     private var running = false
@@ -67,7 +75,7 @@ class UdpBeacon(
                     }
 
                     try {
-                        Thread.sleep(everyMs)
+                        Thread.sleep(intervalMs)
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         break

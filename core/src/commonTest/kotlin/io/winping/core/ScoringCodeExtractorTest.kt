@@ -72,6 +72,29 @@ class ScoringCodeExtractorTest {
     }
 
     @Test
+    fun 金额紧贴元字时不会冒充验证码() {
+        // 「最近信号」判定：金额紧贴「元」、真码紧贴「验证码」，谁离得近听谁的。
+        // 只按「窗口里有关键词就加分」时 2888 与 938475 同分，先到先得会取错（探针 2026-10-21）。
+        assertEquals("938475", extractor.extract("您消费了 2888 元，验证码 938475"))
+    }
+
+    @Test
+    fun 流水号不因邻近关键词冒充验证码() {
+        assertEquals("123456", extractor.extract("流水号 654321，您的验证码 123456 请勿泄露"))
+    }
+
+    @Test
+    fun 电话号码的分段不会被拼成伪候选() {
+        // 400-800-1234 前两段会被 3-3 拼接拼成 400800（伪 6 位），拼接后缀必须排除「分隔符+数字」。
+        assertEquals("123456", extractor.extract("客服电话 400-800-1234，您的验证码 123456"))
+    }
+
+    @Test
+    fun 四四分组的八位验证码会被拼接() {
+        assertEquals("44712288", extractor.extract("您的验证码 4471 2288，五分钟内有效"))
+    }
+
+    @Test
     fun 年份开头的数字不是验证码() {
         assertNull(extractor.extract("2024 年度报告"))
     }

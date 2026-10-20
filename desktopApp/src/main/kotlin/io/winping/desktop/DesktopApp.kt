@@ -181,9 +181,21 @@ class DesktopApp(
         pairingKey = cfg.pairingKey,
         sink = sink,
         log = log,
+        onPeerPresenceChanged = ::onPeerPresenceChanged,
     )
 
+    /** WS 线程要读写间隔，主线程创建，故需 volatile 保证可见性。 */
+    @Volatile
     private var beacon: UdpBeacon? = null
+
+    /** 低占用模式是否生效（对端已离开局域网）。 */
+    @Volatile
+    private var lowPower = false
+
+    private var lowPowerGrace: Thread? = null
+
+    /** 低占用的进出判定要原子，否则判断与切换之间被连线事件插队。 */
+    private val powerLock = Any()
 
     /** 当前生效的配对密钥，可被界面「刷新密钥」运行中更换（换掉同时落盘，重启后仍生效）。 */
     @Volatile
@@ -230,7 +242,55 @@ class DesktopApp(
 
     fun stop() {
         beacon?.stop()
+        lowPowerGrace?.interrupt()
+        lowPowerGrace = null
         runCatching { server.stop(STOP_TIMEOUT_MS) }
+    }
+
+    /** 手机进出局域网：离开延迟降耗（避抖动），回来立即恢复。 */
+    private fun onPeerPresenceChanged(present: Boolean) {
+        if (present) {
+            lowPowerGrace?.interrupt()
+            lowPowerGrace = null
+            leaveLowPower()
+        } else {
+            scheduleLowPower()
+        }
+    }
+
+    private fun scheduleLowPower() {
+        lowPowerGrace?.interrupt()
+        lowPowerGrace = Thread({
+            try {
+                Thread.sleep(LOW_POWER_GRACE_MS)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            if (!server.hasAuthedPeer()) enterLowPower()
+        }, "winping-lowpower").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun enterLowPower() {
+        synchronized(powerLock) {
+            // 宽限期结束时可能刚连回来：再确认一次，否则会带着在线的对端把信标调慢。
+            if (lowPower || server.hasAuthedPeer()) return
+            lowPower = true
+            log("power: 对端已离开局域网，进入低占用模式（信标放缓）")
+            beacon?.setIntervalMs(LOW_POWER_BEACON_MS)
+            System.gc()
+        }
+    }
+
+    private fun leaveLowPower() {
+        synchronized(powerLock) {
+            if (!lowPower) return
+            lowPower = false
+            log("power: 对端回到局域网，退出低占用模式")
+            beacon?.setIntervalMs(cfg.beaconIntervalMs)
+        }
     }
 
     /** 供 UI 轮询的只读快照。 */
@@ -266,6 +326,12 @@ class DesktopApp(
         const val BIND_TIMEOUT_MS = 10_000L
 
         const val HISTORY_PREVIEW = 50
+
+        /** 对端离开后延迟多久才进低占用，压住短暂断线抖动。 */
+        const val LOW_POWER_GRACE_MS = 60_000L
+
+        /** 低占用期的信标间隔：拉长到 30s，仍可被偶尔回网的对端重新发现，只是慢一点。 */
+        const val LOW_POWER_BEACON_MS = 30_000L
     }
 }
 

@@ -52,19 +52,19 @@ private fun firstInstalled(candidates: List<String>, fallback: String): String =
 val cjkSerifFamilyName: String = firstInstalled(cjkSerifCandidates, Font.SERIF)
 val latinSerifFamilyName: String = firstInstalled(latinSerifCandidates, Font.SERIF)
 
-/**
- * 中文宋体直接按字体文件加载，不走族名：Compose 的 `FontFamily(name)` 在 Windows 上
- * 对 Noto Serif SC 这类可变字体会静默回退成默认无衬线（Swing 的族名加载却正常），
- * 只有按文件加载才能稳定拿到宋体字形。文件缺失时才退回族名。
- */
+/** 打包的宋体子集（数字字母 + 常用汉字），替代 25MB 系统字体；缺字由 skia 回退系统字体。 */
+// 路径必须无前导斜杠：Compose 用 contextClassLoader.getResourceAsStream 加载，带斜杠会静默回退。
+private const val BUNDLED_CJK_SUBSET = "fonts/NotoSerifSC-subset.ttf"
+
+/** 中文宋体按文件加载（族名加载在 Windows 上会静默回退无衬线）；优先包子集，缺失才退回系统字体。 */
 private val cjkSerif: FontFamily by lazy {
-    val file = findCjkSerifFile()
-    if (file != null) {
-        @OptIn(ExperimentalTextApi::class)
-        FontFamily(platformFont(file, FontWeight.Normal))
-    } else {
-        @OptIn(ExperimentalTextApi::class)
-        FontFamily(cjkSerifFamilyName)
+    val bundled = ClassLoader.getSystemResource(BUNDLED_CJK_SUBSET) != null
+    val systemFile = if (bundled) null else findCjkSerifFile()
+    @OptIn(ExperimentalTextApi::class)
+    when {
+        bundled -> FontFamily(platformFont(BUNDLED_CJK_SUBSET, FontWeight.Normal))
+        systemFile != null -> FontFamily(platformFont(systemFile, FontWeight.Normal))
+        else -> FontFamily(cjkSerifFamilyName)
     }
 }
 

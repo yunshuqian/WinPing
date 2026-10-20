@@ -17,6 +17,8 @@ class ScoringCodeExtractor(
 
         val hasContext = CONTEXT.containsMatchIn(text)
         val hasNoise = NOISE.containsMatchIn(text)
+        val contextRanges = CONTEXT.findAll(text).map { it.range }.toList()
+        val noiseRanges = NOISE.findAll(text).map { it.range }.toList()
 
         var best: String? = null
         var bestScore = Double.NEGATIVE_INFINITY
@@ -41,11 +43,12 @@ class ScoringCodeExtractor(
             if (hasContext) score += WEIGHT_GLOBAL_CONTEXT
             if (hasNoise) score -= PENALTY_NOISE
 
-            // 紧邻上下文：候选前后 12 个字符内出现关键词是强信号
-            val from = (match.range.first - NEARBY_WINDOW).coerceAtLeast(0)
-            val to = (match.range.last + NEARBY_WINDOW).coerceAtMost(text.lastIndex)
-            if (CONTEXT.containsMatchIn(text.substring(from, to + 1))) {
-                score += WEIGHT_NEARBY_CONTEXT
+            // 最近信号：关键词与噪声词谁离数字近听谁的，只看「窗口内有无关键词」会让金额与真码同分。
+            val contextDist = nearestDistance(match.range, contextRanges)
+            val noiseDist = nearestDistance(match.range, noiseRanges)
+            when {
+                contextDist <= NEARBY_WINDOW && contextDist < noiseDist -> score += WEIGHT_NEARBY_CONTEXT
+                noiseDist <= NEARBY_WINDOW && noiseDist < contextDist -> score -= PENALTY_NOISE_NEARBY
             }
 
             // 年份 / 世纪开头的数字基本不是验证码
@@ -62,15 +65,28 @@ class ScoringCodeExtractor(
         return if (bestScore >= threshold) best else null
     }
 
+    /** 候选与关键词之间的字符间隔（0 = 紧贴）；无任何关键词时返回 [Int.MAX_VALUE]。 */
+    private fun nearestDistance(candidate: IntRange, keywords: List<IntRange>): Int {
+        var best = Int.MAX_VALUE
+        for (keyword in keywords) {
+            val distance = when {
+                keyword.first > candidate.last -> keyword.first - candidate.last - 1
+                keyword.last < candidate.first -> candidate.first - keyword.last - 1
+                else -> 0
+            }
+            if (distance < best) best = distance
+        }
+        return best
+    }
+
     private fun normalize(body: String): String {
         val fullWidth = buildString(body.length) {
             for (ch in body) {
                 append(if (ch in FULL_WIDTH_ZERO..FULL_WIDTH_NINE) '0' + (ch - FULL_WIDTH_ZERO) else ch)
             }
         }
-        // 只拆「两组各三位数字」间的分隔符（兼容 123-456）；不能拆所有数字间分隔符，
-        // 否则 2024-03-18 会被拼成 8 位伪候选（审查 R-32）。
-        return SEPARATED_TRIPLET.replace(fullWidth, "$1$2")
+        // 只拼等长分组（123-456 / 4471 2288）；拆所有分隔符会把日期、电话拼成伪候选（R-32）。
+        return SEPARATED_QUARTET.replace(SEPARATED_TRIPLET.replace(fullWidth, "$1$2"), "$1$2")
     }
 
     private companion object {
@@ -84,6 +100,7 @@ class ScoringCodeExtractor(
         const val WEIGHT_GLOBAL_CONTEXT = 3.0
         const val WEIGHT_NEARBY_CONTEXT = 4.0
         const val PENALTY_NOISE = 2.0
+        const val PENALTY_NOISE_NEARBY = 3.0
         const val PENALTY_YEAR_LIKE = 4.0
 
         val FULL_WIDTH_ZERO = '０'
@@ -91,7 +108,11 @@ class ScoringCodeExtractor(
 
         val CANDIDATE = Regex("(?<!\\d)(\\d{4,8})(?!\\d)")
 
-        val SEPARATED_TRIPLET = Regex("(?<!\\d)(\\d{3})[ \\-_－‑](\\d{3})(?!\\d)")
+        /** 3-3 分组拼接；后缀不能再是「数字或分隔符+数字」，否则 400-800-1234 这类电话会被拼成 400800。 */
+        val SEPARATED_TRIPLET = Regex("(?<!\\d)(\\d{3})[ \\-_－‑](\\d{3})(?![ \\-_－‑]?\\d)")
+
+        /** 4-4 分组拼接（4471 2288 这类 8 位验证码）。 */
+        val SEPARATED_QUARTET = Regex("(?<!\\d)(\\d{4})[ \\-_－‑](\\d{4})(?!\\d)")
 
         val CONTEXT = Regex(
             "验证码|校验码|动态码|确认码|激活码|安全码|提取码|登录码|口令|" +

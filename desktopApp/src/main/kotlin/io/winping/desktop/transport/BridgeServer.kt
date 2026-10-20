@@ -15,6 +15,7 @@ import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 局域网 WebSocket 入站适配器：收帧 → 交给 Sink → 回 ACK。
@@ -35,10 +36,9 @@ class BridgeServer(
     private val secureRandom = SecureRandom()
 
     /** 已鉴权的存活连接数；0↔1 翻转即「对端进入/离开局域网」，供上层切低占用模式。 */
-    @Volatile
-    private var authedPeers: Int = 0
+    private val authedPeers = AtomicInteger(0)
 
-    fun hasAuthedPeer(): Boolean = authedPeers > 0
+    fun hasAuthedPeer(): Boolean = authedPeers.get() > 0
 
     /** 监听就绪信号：onStart 成功则放行，服务器级错误（典型是端口绑定失败）则记下原因后放行。 */
     private val startLatch = CountDownLatch(1)
@@ -187,14 +187,11 @@ class BridgeServer(
     private fun remoteOrigin(conn: WebSocket): String = conn.remoteSocketAddress?.address?.hostAddress ?: UNKNOWN_ORIGIN
 
     private fun peerJoined() {
-        authedPeers++
-        if (authedPeers == 1) onPeerPresenceChanged(true)
+        if (authedPeers.incrementAndGet() == 1) onPeerPresenceChanged(true)
     }
 
     private fun peerLeft() {
-        if (authedPeers == 0) return
-        authedPeers--
-        if (authedPeers == 0) onPeerPresenceChanged(false)
+        if (authedPeers.updateAndGet { if (it > 0) it - 1 else 0 } == 0) onPeerPresenceChanged(false)
     }
 
     private companion object {

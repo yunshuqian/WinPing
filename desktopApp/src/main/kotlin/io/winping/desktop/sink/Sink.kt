@@ -59,8 +59,8 @@ class CompositeSink(
 
         val result = clipboardResult ?: fallback ?: LandResult.failed(firstError ?: "all sinks failed")
 
-        // 成功但没人真正复制：ACK 会让手机端出队而用户拿不到验证码，至少要留下痕迹。
-        if (result.ok && clipboardResult == null) {
+        // 有码却没复制才算异常（ACK 会让手机端出队，用户却拿不到码）；无码短信本就跳过复制。
+        if (result.ok && clipboardResult == null && !envelope.code.isNullOrBlank()) {
             log(
                 "sink/composite: no sink reported copied=true " +
                     "(mode=${result.mode}); ACK stored=true will dequeue a message that never reached the clipboard",
