@@ -12,16 +12,8 @@ import io.winping.core.RawSms
 import io.winping.core.SmsSource
 
 /**
- * 入站适配器之二：观察收件箱变更，兜底不派发 `SMS_RECEIVED` 的 ROM。
- * 与 [SmsBroadcastSource] 可能重复上报，由 core 的 Deduplicator 收敛；只报基线后新增，不回放历史。
- *
- * 基线持久化到 prefs：内存基线在服务重启时归零重取，停机窗口内到达的短信会被永久跳过。
- * 启动时按基线补收，只放行 [FRESH_WINDOW_MS] 内的新鲜短信，更老的按「过期码无需补收」跳过；
- * 基线仍推进、下次不重扫。
- *
- * 查询、注册与回调全部落在专用 HandlerThread：ContentResolver 查询属于磁盘读，
- * 放主线程会触发 StrictMode 磁盘读告警，收件箱大时还可能 ANR（审查 R-43）。
- * READ_SMS 缺失时读取会抛 SecurityException，必须就地停用本来源，不能让异常冒到进程（审查 R-41）。
+ * 入站适配器之二：观察收件箱变更，兜底不派发 `SMS_RECEIVED` 的 ROM；与广播源重复的上报由 Deduplicator 收敛。
+ * 查询与回调必须留在专用 HandlerThread：主线程查询会触发 StrictMode 磁盘读告警甚至 ANR；READ_SMS 缺失时停用本来源。
  */
 class InboxPollSource(private val context: Context) : SmsSource {
 
@@ -58,7 +50,7 @@ class InboxPollSource(private val context: Context) : SmsSource {
                 return@post
             }
 
-            // 基线从盘上恢复：只认持久化值，缺失（首次安装）按 0 起步，靠新鲜度窗口挡历史回放。
+            // 基线从盘上恢复，缺失（首次安装）按 0 起步，历史回放由新鲜度窗口挡住。
             baseline = prefs().getLong(KEY_BASELINE, NO_BASELINE)
 
             val registered = object : ContentObserver(handler) {
@@ -133,8 +125,7 @@ class InboxPollSource(private val context: Context) : SmsSource {
                 val id = cursor.getLong(0)
                 val body = cursor.getString(2)
                 val receivedAt = cursor.getLong(3)
-                // 只放行新鲜短信：启动补收顶到 [FRESH_WINDOW_MS]，更老的按「过期码无需补收」跳过，
-                // 但基线仍推进，下次不再重扫。
+                // 只放行新鲜短信，过期码无需补收；但基线照常推进，下次不再重扫。
                 if (!body.isNullOrEmpty() && receivedAt >= freshCutoff) {
                     onMessage(
                         RawSms(

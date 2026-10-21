@@ -56,10 +56,7 @@ class SyncService : Service() {
     private var activeEndpoint: String? = null
     private var activePairingKey: String? = null
 
-    /**
-     * 判重窗口跨管道重建保留：改配置不能让已收过的短信被重放一遍。
-     * 窗口与采集新鲜度窗口同值：通知监听重放/启动补收的消息靠它收敛，防止重复落地。
-     */
+    /** 判重窗口跨管道重建保留，且与采集新鲜度同值：通知重放/启动补收不会重复落地，改配置也不重放。 */
     private val dedup = Deduplicator(windowMs = FRESH_WINDOW_MS)
 
     private val nudge = Channel<Unit>(Channel.CONFLATED)

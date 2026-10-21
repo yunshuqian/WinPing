@@ -19,7 +19,6 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
     override val name: String = "notification-listener"
 
     override fun start(onMessage: (RawSms) -> Unit) {
-        // 只刷新包名，不碰任何时间状态。
         smsPackage = Telephony.Sms.getDefaultSmsPackage(context).orEmpty()
 
         // 重入保护：重复 start 只刷新包名（审查 R-18②）。
@@ -71,9 +70,8 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
         fun dispatch(sbn: StatusBarNotification) {
             if (sbn.packageName != smsPackage) return
 
-            // 按新鲜度挡 stale：onListenerConnected 会重放全部存量通知，老的直接丢；
-            // 断连期间刚到的新通知（≤ FRESH_WINDOW_MS）必须放行，否则监听重连就把它们永久吞掉。
-            // 重放不会重复落地：窗口与 SyncService 判重窗口同值，已上报过的会被 Deduplicator 收敛。
+            // 按新鲜度挡 stale：onListenerConnected 会重放存量通知，用「连上时刻」当界会把断连期间的验证码永久吞掉。
+            // 与 SyncService 判重窗口同值，重放已上报过的会被 Deduplicator 收敛。
             if (sbn.postTime < System.currentTimeMillis() - FRESH_WINDOW_MS) {
                 Log.i(TAG, "sms notification dropped: stale")
                 return
