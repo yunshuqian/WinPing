@@ -12,12 +12,13 @@
 
 ```
 WinPing/
-├── core/          Kotlin Multiplatform（commonMain + androidMain + jvmMain）
+├── core/          Kotlin Multiplatform（commonMain + jvmCommonMain + commonTest）
 │                  Envelope  Ports  Outbox  Deduplicator  ScoringCodeExtractor
-│                  protocol/Frame  data/JsonlOutboxStore
+│                  Sealer  EncryptedTransport  protocol/Frame  protocol/Beacon
+│                  data/JsonlOutboxStore
 ├── androidApp/    Android 应用（Compose Material 3）
-│                  SmsBroadcastSource  InboxPollSource
-│                  WebSocketTransport  CloudTransport(预留)  SyncService
+│                  SmsBroadcastSource  InboxPollSource  NotificationSmsSource
+│                  BeaconDiscovery  WebSocketTransport  CloudTransport(预留)  SyncService
 ├── desktopApp/    JVM 桌面应用（Compose Desktop Material 3）
 │                  BridgeServer  ClipboardSink  HistorySink  UdpBeacon
 └── protocol/      envelope.schema.json —— 跨语言 wire 契约
@@ -36,7 +37,8 @@ WinPing/
 ┌───────────────────────────▼─────────────────────────────┐
 │ 核心（commonMain，零平台依赖）        core/               │
 │   Deduplicator   ScoringCodeExtractor   Outbox           │
-│   Envelope   protocol/Frame   data/JsonlOutboxStore      │
+│   Envelope   EncryptedTransport   protocol/Frame         │
+│   data/JsonlOutboxStore                                  │
 │   ports: SmsSource / Transport / OutboxStore / Clock     │
 └───────────────────────────┬─────────────────────────────┘
                             │ Envelope
@@ -69,16 +71,39 @@ WinPing/
   "seq": 42,
   "sentAt": 1760000000000,
   "from": "1069000xxxx",
-  "body": "您的验证码是 123456，5 分钟内有效",
-  "code": "123456",
+  "body": "",
+  "code": null,
+  "sealed": "base64(nonce||ciphertext)",
   "route": "lan"
 }
 ```
+
+`sealed` 非空表示 `body` / `code` 已加密（两字段为占位空值）；未加密的信封 `sealed` 为
+`null`，`body` / `code` 就是明文。加密由 core 的 `EncryptedTransport` 统一施加，与走哪条
+传输无关，见 §4.1.1。
 
 `id` 与 `seq` 是演进的关键：
 
 - `id` 由 `deviceId + seq` 组成，天然全局唯一。将来 LAN 与云端同时在线，同一条短信可能从两条通道各到达一次，落地端按 `id` 幂等去重。
 - `seq` 设备维度单调递增。云端中转只需存 `(deviceId, seq)` 就能做缺口检测和断线补发，不需要额外的队列协议。
+
+### 4.1.1 端到端加密
+
+- 端口：`core/commonMain/.../Sealer.kt`；实现：`core/jvmCommonMain/.../AesGcmSealer.kt`。
+- 算法：配对密钥经 HKDF-SHA256 派生 256-bit 密钥；AES-256-GCM，12 字节随机 nonce，
+  wire 格式为 `Base64(nonce || ciphertext)`。
+- 统一入口（所有环境）：手机端任何 `Transport` 都先被
+  `core/commonMain/.../EncryptedTransport.kt` 包裹，`send()` 一律 `seal()` 后再交给具体适配器。
+  `WebSocketTransport` 与未来的 `CloudTransport` 都不持有 `Sealer`，只搬运密文；
+  新增传输只要实现 `Transport`，加密自动生效，不需要在适配器里再写一遍。
+- 调用点：手机 `EncryptedTransport.send()` 封装；桌面 `BridgeServer.handleSms()` 解封。
+  `Sink` 与历史文件只看到明文，密文不落盘。
+- 云端预留：中转服务只存储/转发 `(deviceId, seq, sealed)`，不接触配对密钥；
+  桌面端的云端订阅实现与 `BridgeServer` 一样，用注入的 `Sealer.open()` 解封即可。
+- 密钥一致性：两端用同一配对密钥构造，密钥本身不上网；解不开说明密钥不匹配或密文被篡改，
+  桌面回 `stored=false`，手机留在队列重试。
+- **兼容窗口**：`Envelope.VERSION` 目前仍为 1。新手机 → 旧桌面时，旧端会忽略未知的
+  `sealed`、把空正文当作正常消息并回 ACK，造成静默丢正文（审查 R-39）；发版必须两端同批。
 
 ### 4.2 控制帧
 
@@ -89,11 +114,13 @@ WinPing/
 | 手机→PC | `{"type":"auth","key":"…","deviceId":"…"}` | 配对密钥鉴权，常量时间比较 |
 | PC→手机 | `{"type":"auth_ok","session":"…"}` / `{"type":"auth_err","reason":"…"}` | |
 | 手机→PC | `{"type":"sms","envelope":{…}}` | |
-| PC→手机 | `{"type":"ack","id":"…","stored":true,"mode":"CODE"}` | 落地成功后才回 ACK；`mode` 是桌面端实际复制的内容类型 |
+| PC→手机 | `{"type":"ack","id":"…","stored":true,"mode":"CODE"}` | 落地后才回 ACK；`mode` 是实际复制的内容类型（`CODE` / `MESSAGE`，**空串表示未复制**） |
 
 **没有 ping / pong 帧**：两端都不发起的控制帧是死协议面，保活由 OkHttp `pingInterval` 与 TCP keepalive 承担。
 
 `stored=false` 是一个**必须区分**的信号：对端收到了但没落地（磁盘满、剪贴板被占用）。手机端把它与"连不上"同样对待——消息留在队列里重试，绝不因为"发出去了"就出队。
+
+**无验证码的短信不复制**（也不回退复制整条正文），但仍回 `stored=true` + `mode=""`：手机端出队，历史文件照常记录这条短信。是否复制由信封里的 `code` 决定，桌面端不做二次提取（ADR-001）。
 
 ## 5. 四个刻意的架构决策（ADR）
 
@@ -107,7 +134,7 @@ WinPing/
 
 - **决策**：`interface Transport` 定义 `connect() / send() / isOpen() / close()`，LAN WebSocket 与云端中转都是它的实现。
 - **取舍**：多一层间接。但云端接入时**核心零改动**，只新增一个适配器。注意网络拓扑是反的——局域网里 PC 是服务端（监听 8870），云端里 PC 是客户端（连出去订阅），所以绝不能把"服务端/客户端"写死进核心。
-- **后果**：可以用同一套 conformance 测试跑两个适配器。组装根 `SyncService.transportFor()` 是唯一的分叉点：`ws://` 走局域网，`winping-cloud://` 走云端；换传输不改 `core`，也不改其它适配器。
+- **后果**：可以用同一套 conformance 测试跑两个适配器。组装根 `SyncService.transportFor()` 是唯一的分叉点：`ws://` / `wss://` 走 `WebSocketTransport`；`winping-cloud://` 是预留点，当前保存校验与组装根都会拒绝，待 `CloudTransport` 实现后再接回（审查 R-40）。换传输不改 `core`，也不改其它适配器。所有适配器都会被 `EncryptedTransport` 包裹，云端接回后自动获得与局域网相同的端到端加密。
 
 ### ADR-003 不引入第三方框架与中间件
 
@@ -118,14 +145,14 @@ WinPing/
 ### ADR-004 用 Kotlin Multiplatform，而不是双端各自实现
 
 - **决策**：`core` 放进 `commonMain`，Android 与桌面共用同一份领域代码。
-- **取舍**：比"Android 用 Kotlin、桌面用 Go"多一套 KMP Gradle 配置；桌面端要带 JVM 运行时（`jpackage` 打包约 40-60MB），不再是单个静态二进制。
+- **取舍**：比"Android 用 Kotlin、桌面用 Go"多一套 KMP Gradle 配置；桌面端要带 JVM 运行时（`jpackage` app-image 实测约 129MB = 运行时 74MB + 应用 54MB），不再是单个静态二进制。
 - **后果**：协议、提取规则、队列语义、持久化语义**只有一份**，端口抽象的收益真正落地。新增平台（iOS / CLI）只需补适配器，`core` 原样复用。如果哪天体积成为硬指标，`core` 的接口边界还在，把桌面端换回 Go 只动适配器层。
 
 ## 6. 扩展点与改动范围
 
 | 需求变化 | 需要改动 | 核心是否变 |
 |---|---|---|
-| 接入云端服务器 | 新增 `CloudTransport` + 云端中转服务 | 否 |
+| 接入云端服务器 | 新增 `CloudTransport` + 云端中转服务 | 否（加密由 `EncryptedTransport` 自动覆盖） |
 | 新增短信来源（RCS、应用号、通知） | 新增一个 `SmsSource` 实现 | 否 |
 | 存储升级（JSONL → SQLite） | 替换 `JsonlOutboxStore` / `TextFile` 实现 | 否 |
 | 桌面端形态（窗口 → 托盘 → CLI） | 替换 `desktopApp/ui` | 否 |
@@ -136,7 +163,10 @@ WinPing/
 ## 7. 安全
 
 - 局域网：配对密钥（PSK）+ `MessageDigest.isEqual` 常量时间比较，全程不联网。
-- **云端接入前必须补端到端加密**。当前信封是明文 JSON，局域网可以接受，跨公网不行。
+- 端到端加密：`sealed` 字段承载 AES-256-GCM 密文，密钥由配对密钥经 HKDF-SHA256 派生。
+  手机端所有传输（局域网与未来的云端）都由 `EncryptedTransport` 统一封装，桌面落地前解封；
+  中转/传输层只能看到密文（见 §4.1.1）。
+- **兼容窗口**：`Envelope.VERSION` 仍为 1，新旧端混用会丢正文（R-39），发版必须两端同批。
 - `seq` + `id` 的设计让中转服务不需要理解短信内容就能存储转发，配合加密可以做到"中转不可读"。
 
 ## 8. 明确不做的事
@@ -144,7 +174,9 @@ WinPing/
 - 不上微服务。Android、桌面、云端各自是**模块化单体**。
 - 不做 UDP 剪贴板嗅探、二维码配对等仪式感功能。配对 = 双端手动填同一个密钥。
 - 不给局域网加重试队列。现有"落盘 → 发送 → ACK 才出队"已足够。
-- 不为云端写业务实现。`CloudTransport` 只是一个抛 `UnsupportedOperationException` 的空壳，但**已经接进组装根**（按 endpoint scheme 路由），是可达的扩展点而不是死代码。
+- 不为云端写业务实现。`CloudTransport` 只是一个抛 `UnsupportedOperationException` 的空壳，
+  当前**没有接进组装根**：保存时拒绝 `winping-cloud://`，组装根也不会为它建管道，
+  避免进入永久退避（审查 R-40）。实现后只改 `transportFor()` 与保存校验即可接回。
 
 ## 9. UI 约定
 
@@ -154,8 +186,10 @@ WinPing/
 |---|---|
 | 组件来源 | **Compose Material 3**（Android 用 `compose-bom`，桌面用 JetBrains Compose） |
 | 图标 | 一律 `Icons.Outlined.*`。Android 可用 Material Icons Extended；桌面端只用 `material-icons-core` 自带图标——extended 是 36MB 全集 jar，桌面端没有 R8 可裁 |
-| 主题 | `MaterialTheme` 设计变量，业务组件里不出现色值常量 |
+| 主题 | `MaterialTheme` 设计变量（浅色/深色两套 surface 都重写过），业务组件里不出现色值常量；模式三选：跟随系统 / 浅色 / 深色，落盘 `Preferences` |
+| 字体 | 汉字走开源宋体（打包 OFL 子集，缺字回退系统宋体）；拉丁与数字走 Times New Roman；**不打包微软雅黑**（版权） |
 | 页面承载 | 不用 WebView / H5 页面承载主交互 |
+| 后台卡片 | 「隐藏后台卡片」用 `ActivityManager.AppTask.setExcludeFromRecents()` 直接改当前任务标志；**不要重建任务** —— `finishAffinity()`+`startActivity()` 会让窗口“出现→消失→再现”，表现为每次打开闪一下；也**不要用 activity-alias** —— 实测 Android 14 / Flyme 下 alias 上的 `excludeFromRecents` 不生效。任何做法都不得带走同进程的 `SyncService` |
 
 **四条禁令**：
 
@@ -178,3 +212,13 @@ WinPing/
 | 测试命名 | 描述式命名（反引号/中文方法名）允许，不受驼峰命名约束 |
 | Source set | `commonMain` 零平台 import（不得出现 `java.*` / `android.*`）；平台差异只进 `jvmCommonMain`；`androidMain` / `jvmMain` 保持空，直到真正分化 |
 | 契约唯一 | wire 结构（`Envelope` / `Frame` / `Beacon`）只在 `core/protocol` 定义一次；业务规则只在 `core`，适配器层不得二次实现（ADR-001） |
+
+## 11. 构建与打包
+
+| 端 | 命令 | 产物 |
+|---|---|---|
+| 安卓 | `gradlew :androidApp:assembleRelease` | `androidApp/build/outputs/apk/release/`（签名读根目录 `keystore.properties`，缺失则不签名仍可出包） |
+| 桌面 | `gradlew :desktopApp:createDistributable` | jpackage 免安装 app image（`desktopApp/build/compose/binaries/main/app/WinPing/`），刻意不出 msi/deb/dmg |
+
+交付时把两端产物拷到仓库根 **`output/`**（`output/android/WinPing-<版本>.apk`、`output/windows/WinPing/`），
+该目录已在 `.gitignore` 排除 —— 安装包与 app image 可再生、且桌面 image 内含完整 JVM 运行时（约 129MB），不进版本库。
