@@ -1,8 +1,8 @@
 package io.winping.core
 
 /**
- * 验证码提取：候选打分，而非单条正则。流程：归一化 → 枚举 4-8 位数字候选 → 按上下文打分 → 取过阈值的最高分。
- * 对「验证码：123456 / code 123456 / 您的动态码为 8899」等不同语序稳定。
+ * 验证码提取：候选打分，而非单条正则。流程：归一化 → 枚举数字/字母候选 → 按上下文打分 → 取过阈值的最高分。
+ * 数字码沿用原规则；字母码只在关键词附近出现时参与，避免把正文里的英文单词当验证码。
  */
 class ScoringCodeExtractor(
     private val threshold: Double = DEFAULT_THRESHOLD,
@@ -24,45 +24,149 @@ class ScoringCodeExtractor(
         var bestScore = Double.NEGATIVE_INFINITY
 
         for (match in candidates) {
-            val digits = match.groupValues[1]
+            val token = match.value
+            val kind = kindOf(token)
+            if (kind == Kind.LETTERS && !isLetterCandidate(token, match.range, text, contextRanges)) continue
+            if (kind == Kind.MIXED && !isMixedCandidate(token, match.range, text, contextRanges)) continue
+
             var score = 0.0
 
             // 位置：越靠前越像验证码（验证码短信通常开门见山）
             val relative = match.range.first.toDouble() / text.length.coerceAtLeast(1)
             score += (1.0 - relative) * WEIGHT_POSITION
 
-            // 位数：6 位最常见，其次 4 / 5 / 8
-            score += when (digits.length) {
-                6 -> WEIGHT_SIX_DIGIT
-                4 -> WEIGHT_FOUR_DIGIT
-                5, 8 -> WEIGHT_OTHER_LENGTH
-                else -> 0.0
-            }
+            score += lengthScore(kind, token.length)
 
             // 全文语境
             if (hasContext) score += WEIGHT_GLOBAL_CONTEXT
             if (hasNoise) score -= PENALTY_NOISE
 
-            // 最近信号：关键词与噪声词谁离数字近听谁的，只看「窗口内有无关键词」会让金额与真码同分。
-            val contextDist = nearestDistance(match.range, contextRanges)
             val noiseDist = nearestDistance(match.range, noiseRanges)
-            when {
-                contextDist <= NEARBY_WINDOW && contextDist < noiseDist -> score += WEIGHT_NEARBY_CONTEXT
-                noiseDist <= NEARBY_WINDOW && noiseDist < contextDist -> score -= PENALTY_NOISE_NEARBY
+            if (kind == Kind.DIGITS) {
+                // 数字码沿用原来的「最近信号」，保证已有排序不变。
+                val contextDist = nearestDistance(match.range, contextRanges)
+                when {
+                    contextDist <= NEARBY_WINDOW && contextDist < noiseDist -> score += WEIGHT_NEARBY_CONTEXT
+                    noiseDist <= NEARBY_WINDOW && noiseDist < contextDist -> score -= PENALTY_NOISE_NEARBY
+                }
+            } else {
+                // 字母码区分方向：关键词在左是强信号，在右只认「ABCDEF is your code」这类句式。
+                val before = nearestDistanceBefore(match.range, contextRanges)
+                val after = nearestDistanceAfter(match.range, contextRanges)
+                when {
+                    before <= NEARBY_WINDOW && before <= noiseDist -> score += WEIGHT_NEARBY_CONTEXT
+                    after <= NEARBY_WINDOW && after <= noiseDist -> score += WEIGHT_NEARBY_CONTEXT_AFTER
+                    noiseDist <= NEARBY_WINDOW -> score -= PENALTY_NOISE_NEARBY
+                }
             }
 
             // 年份 / 世纪开头的数字基本不是验证码
-            if (digits.startsWith("19") || digits.startsWith("20")) {
+            if (kind == Kind.DIGITS && (token.startsWith("19") || token.startsWith("20"))) {
                 score -= PENALTY_YEAR_LIKE
             }
 
             if (score > bestScore) {
                 bestScore = score
-                best = digits
+                best = token
             }
         }
 
         return if (bestScore >= threshold) best else null
+    }
+
+    private fun kindOf(token: String): Kind {
+        var digit = false
+        var letter = false
+        for (ch in token) {
+            if (ch in '0'..'9') digit = true
+            if (ch in 'A'..'Z' || ch in 'a'..'z') letter = true
+        }
+        return when {
+            digit && !letter -> Kind.DIGITS
+            letter && !digit -> Kind.LETTERS
+            else -> Kind.MIXED
+        }
+    }
+
+    private fun lengthScore(kind: Kind, length: Int): Double = when (kind) {
+        Kind.DIGITS -> when (length) {
+            6 -> WEIGHT_SIX_DIGIT
+            4 -> WEIGHT_FOUR_DIGIT
+            5, 8 -> WEIGHT_OTHER_LENGTH
+            else -> 0.0
+        }
+
+        Kind.MIXED -> if (length == 5 || length == 6) WEIGHT_MIXED_CODE else WEIGHT_MIXED_OTHER
+        Kind.LETTERS -> if (length == 5 || length == 6) WEIGHT_LETTER_CODE else WEIGHT_LETTER_OTHER
+    }
+
+    /** 混合码必须离关键词足够近；关键词在右时只认全大写码 + `is/是/为/冒号`，避免产品名误报。 */
+    private fun isMixedCandidate(
+        token: String,
+        range: IntRange,
+        text: String,
+        contexts: List<IntRange>,
+    ): Boolean {
+        if (isAddressLike(range, text)) return false
+        if (nearestDistanceBefore(range, contexts) <= MIXED_BEFORE_WINDOW) return true
+        val allUpper = token.none { it in 'a'..'z' }
+        return allUpper &&
+            token.length >= 5 &&
+            nearestDistanceAfter(range, contexts) <= MIXED_AFTER_WINDOW &&
+            followedByCopula(range, text)
+    }
+
+    /** 纯字母码只在关键词附近认；大写靠位置，小写还要求关键词后紧跟分隔符。 */
+    private fun isLetterCandidate(
+        token: String,
+        range: IntRange,
+        text: String,
+        contexts: List<IntRange>,
+    ): Boolean {
+        if (contexts.any { it.first <= range.last && range.first <= it.last }) return false
+        if (token.uppercase() in LETTER_STOPWORDS) return false
+        if (isAddressLike(range, text)) return false
+
+        val before = nearestDistanceBefore(range, contexts)
+        val after = nearestDistanceAfter(range, contexts)
+        val allUpper = token.all { it in 'A'..'Z' }
+        if (allUpper) {
+            return before <= LETTER_BEFORE_WINDOW ||
+                (after <= LETTER_AFTER_WINDOW && followedByCopula(range, text))
+        }
+        // 小写纯字母在英文正文里太容易撞词，只认「code: abcdef」这种带分隔符的写法。
+        return before <= LETTER_BEFORE_WINDOW && hasDelimiterBefore(range, text)
+    }
+
+    /** 关键词在右时，码后必须紧跟 `is / 是 / 为 / 冒号`，排除 "AMAZON VERIFICATION CODE: ABCD" 里的品牌名。 */
+    private fun followedByCopula(candidate: IntRange, text: String): Boolean {
+        var i = candidate.last + 1
+        while (i < text.length && text[i].isWhitespace()) i++
+        if (i >= text.length) return false
+        if (text[i] in COPULA_CHARS) return true
+        val next = text.substring(i, minOf(i + 2, text.length))
+        return next.equals("is", ignoreCase = true) &&
+            (i + 2 >= text.length || !text[i + 2].isLetterOrDigit())
+    }
+
+    private fun hasDelimiterBefore(candidate: IntRange, text: String): Boolean {
+        var i = candidate.first - 1
+        while (i >= 0 && text[i].isWhitespace()) i--
+        return i >= 0 && text[i] in DELIMITER_CHARS
+    }
+
+    /** 排除邮箱、URL 里的局部字符串，避免把 "example" 这类域名片段当纯字母码。 */
+    private fun isAddressLike(candidate: IntRange, text: String): Boolean {
+        val before = text.getOrNull(candidate.first - 1)
+        if (before == '@' || before == '/' || before == '\\') return true
+
+        val after = text.getOrNull(candidate.last + 1)
+        if (after == '@' || after == '/' || after == '\\') return true
+        if (after == '.') {
+            val next = text.getOrNull(candidate.last + 2)
+            return next != null && next.isLetterOrDigit()
+        }
+        return false
     }
 
     /** 候选与关键词之间的字符间隔（0 = 紧贴）；无任何关键词时返回 [Int.MAX_VALUE]。 */
@@ -79,6 +183,30 @@ class ScoringCodeExtractor(
         return best
     }
 
+    /** 只统计位于候选左侧的关键词距离；没有则返回 [Int.MAX_VALUE]。 */
+    private fun nearestDistanceBefore(candidate: IntRange, keywords: List<IntRange>): Int {
+        var best = Int.MAX_VALUE
+        for (keyword in keywords) {
+            if (keyword.last < candidate.first) {
+                val distance = candidate.first - keyword.last - 1
+                if (distance < best) best = distance
+            }
+        }
+        return best
+    }
+
+    /** 只统计位于候选右侧的关键词距离；没有则返回 [Int.MAX_VALUE]。 */
+    private fun nearestDistanceAfter(candidate: IntRange, keywords: List<IntRange>): Int {
+        var best = Int.MAX_VALUE
+        for (keyword in keywords) {
+            if (keyword.first > candidate.last) {
+                val distance = keyword.first - candidate.last - 1
+                if (distance < best) best = distance
+            }
+        }
+        return best
+    }
+
     private fun normalize(body: String): String {
         val fullWidth = buildString(body.length) {
             for (ch in body) {
@@ -89,16 +217,31 @@ class ScoringCodeExtractor(
         return SEPARATED_QUARTET.replace(SEPARATED_TRIPLET.replace(fullWidth, "$1$2"), "$1$2")
     }
 
+    private enum class Kind { DIGITS, MIXED, LETTERS }
+
     private companion object {
         const val DEFAULT_THRESHOLD = 4.0
         const val NEARBY_WINDOW = 12
+
+        /** 混合码允许的上下文距离：左侧更严（"code is X"），右侧只配合 `is/是` 句式。 */
+        const val MIXED_BEFORE_WINDOW = 4
+        const val MIXED_AFTER_WINDOW = 12
+
+        /** 纯字母码的上下文距离；右侧同样要求 `is/是` 句式。 */
+        const val LETTER_BEFORE_WINDOW = 5
+        const val LETTER_AFTER_WINDOW = 12
 
         const val WEIGHT_POSITION = 2.0
         const val WEIGHT_SIX_DIGIT = 3.0
         const val WEIGHT_FOUR_DIGIT = 2.0
         const val WEIGHT_OTHER_LENGTH = 1.0
+        const val WEIGHT_MIXED_CODE = 3.0
+        const val WEIGHT_MIXED_OTHER = 2.0
+        const val WEIGHT_LETTER_CODE = 2.5
+        const val WEIGHT_LETTER_OTHER = 1.5
         const val WEIGHT_GLOBAL_CONTEXT = 3.0
         const val WEIGHT_NEARBY_CONTEXT = 4.0
+        const val WEIGHT_NEARBY_CONTEXT_AFTER = 1.0
         const val PENALTY_NOISE = 2.0
         const val PENALTY_NOISE_NEARBY = 3.0
         const val PENALTY_YEAR_LIKE = 4.0
@@ -106,7 +249,12 @@ class ScoringCodeExtractor(
         val FULL_WIDTH_ZERO = '０'
         val FULL_WIDTH_NINE = '９'
 
-        val CANDIDATE = Regex("(?<!\\d)(\\d{4,8})(?!\\d)")
+        /** 关键词后允许出现的连接词：`ABCDEF is your code` / `ABCDEF 是您的验证码`。 */
+        const val COPULA_CHARS = "是:：为"
+        const val DELIMITER_CHARS = ":：=＝"
+
+        /** 数字、字母、混合码统一成 token 后按类型分别打分。 */
+        val CANDIDATE = Regex("(?<![A-Za-z0-9])[A-Za-z0-9]{4,8}(?![A-Za-z0-9])")
 
         /** 3-3 分组拼接；后缀不能再是「数字或分隔符+数字」，否则 400-800-1234 这类电话会被拼成 400800。 */
         val SEPARATED_TRIPLET = Regex("(?<!\\d)(\\d{3})[ \\-_－‑](\\d{3})(?![ \\-_－‑]?\\d)")
@@ -115,15 +263,30 @@ class ScoringCodeExtractor(
         val SEPARATED_QUARTET = Regex("(?<!\\d)(\\d{4})[ \\-_－‑](\\d{4})(?!\\d)")
 
         val CONTEXT = Regex(
-            "验证码|校验码|动态码|确认码|激活码|安全码|提取码|登录码|口令|" +
+            "验证码|校验码|动态码|确认码|激活码|安全码|提取码|登录码|授权码|口令|密码|" +
                 "認証番号|確認コード|認証コード|" +
-                "\\bcode\\b|\\botp\\b|passcode|verification|verify|2fa",
+                "\\bcode\\b|\\botp\\b|\\bpin\\b|passcode|password|verification|verify|2fa",
             RegexOption.IGNORE_CASE,
         )
 
         val NOISE = Regex(
             "订单|运单|快递|发票|金额|价格|元|¥|CNY|USD|电话|手机|地址|房间|车牌|账号|卡号|流水|有效期至",
             RegexOption.IGNORE_CASE,
+        )
+
+        /** 贴着关键词出现的常用英文词：它们是正文，不是验证码。 */
+        val LETTER_STOPWORDS = setOf(
+            "CODE", "PASSCODE", "PASSWORD", "OTP", "PIN", "SMS", "MFA", "TFA",
+            "YOUR", "YOU", "THE", "THIS", "THAT", "WITH", "FROM", "FOR", "AND", "ARE", "NOT",
+            "PLEASE", "IGNORE", "VALID", "MINUTE", "MINUTES", "ACCOUNT", "SECURITY", "LOGIN",
+            "SIGN", "SHARE", "ANYONE", "ENTER", "USING", "CLICK", "HERE", "LINK", "BELOW", "ABOVE",
+            "MESSAGE", "NOTICE", "ALERT", "ORDER", "DEVICE", "ACCESS", "BACKUP", "RECOVERY",
+            "CONFIRM", "AUTH", "VERIFY", "GOOGLE", "APPLE", "GITHUB", "STEAM", "GUARD", "AMAZON",
+            "FACEBOOK", "BANK", "CARD", "PAYMENT", "ONLY", "JUST", "HAVE", "BEEN", "WILL", "THAN",
+            "THEN", "WHEN", "WHAT", "USER", "NAME", "TIME", "PAGE", "NEXT", "SENT", "SEND",
+            "RECEIVED", "EXPIRED", "WRONG", "CORRECT", "INVALID", "REQUIRED", "EXAMPLE", "SAMPLE",
+            "UNIQUE", "SECRET", "SECURE", "RANDOM", "NUMERIC", "SINGLE", "FACTOR", "UNLOCK",
+            "RESET", "SIGNUP", "REGISTER", "CHECK", "CHECKOUT",
         )
     }
 }

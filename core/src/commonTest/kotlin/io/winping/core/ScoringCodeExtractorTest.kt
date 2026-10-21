@@ -114,4 +114,41 @@ class ScoringCodeExtractorTest {
             ),
         )
     }
+
+    @Test
+    fun 字母数字混合码() {
+        assertEquals("K4X9T", extractor.extract("Your Steam Guard code is K4X9T"))
+        assertEquals("A1B2C3", extractor.extract("Your code is A1B2C3"))
+        assertEquals("AB12CD", extractor.extract("Your code is AB12CD"))
+        assertEquals("a1b2c3", extractor.extract("Your code is a1b2c3"))
+        assertEquals("A123456", extractor.extract("【某平台】验证码：A123456"))
+        assertEquals("1234AB", extractor.extract("【某平台】验证码：1234AB"))
+    }
+
+    @Test
+    fun 纯字母码() {
+        assertEquals("ABCD", extractor.extract("Your code is ABCD"))
+        assertEquals("ABCDEF", extractor.extract("Your code is ABCDEF"))
+        assertEquals("ABCDEF", extractor.extract("【某平台】验证码：ABCDEF"))
+        assertEquals("ABCDEF", extractor.extract("ABCDEF is your verification code"))
+        assertEquals("abcdef", extractor.extract("code: abcdef"))
+    }
+
+    @Test
+    fun 英文正文不会被当成字母码() {
+        assertNull(extractor.extract("Please verify your iPhone15 device"))
+        assertNull(extractor.extract("Your order A123456 has shipped"))
+        assertNull(extractor.extract("Visit example.com/verify/abcd for help"))
+        assertEquals("123456", extractor.extract("Please use the code below to verify your account: 123456"))
+        assertEquals("123456", extractor.extract("Your Google verification code is 123456"))
+        assertEquals("ABCD", extractor.extract("AMAZON VERIFICATION CODE: ABCD"))
+        assertEquals("ABCDEF", extractor.extract("YOUR VERIFICATION CODE IS ABCDEF"))
+    }
+
+    @Test
+    fun 动态密码与一次性密码() {
+        assertEquals("123456", extractor.extract("【工商银行】您正在办理业务，动态密码：123456"))
+        assertEquals("8899", extractor.extract("您的动态密码为8899，请勿泄露"))
+        assertEquals("123456", extractor.extract("Your one-time password is 123456"))
+    }
 }
