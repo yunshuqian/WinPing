@@ -18,6 +18,10 @@
     <string name="action_request_permissions">申请短信权限</string>
     <string name="action_notification_access">授权通知使用权</string>
 
+    <string name="title_hide_recents">隐藏后台卡片</string>
+    <string name="desc_hide_recents_off">开启后最近任务里不再显示本应用；同步服务不受影响</string>
+    <string name="desc_hide_recents_on">最近任务里已隐藏；从桌面图标可正常打开本应用</string>
+
     <string name="status_notification_access_ok">通知使用权已授权</string>
     <string name="status_notification_access_missing">通知使用权未授权：验证码不会同步，请点上方按钮授权</string>
 

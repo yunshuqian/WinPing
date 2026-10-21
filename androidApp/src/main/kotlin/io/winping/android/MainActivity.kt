@@ -1,6 +1,7 @@
 package io.winping.android
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -46,6 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -89,6 +91,9 @@ class MainActivity : ComponentActivity() {
     /** 最近一次成功送达的时刻（epoch millis）；0 表示还没同步成功过。 */
     private val lastSyncedAt = mutableStateOf(0L)
 
+    /** 后台卡片是否隐藏；只影响任务是否进最近任务，不影响同步服务（见 [applyRecentsVisibility]）。 */
+    private val hideRecents = mutableStateOf(false)
+
     private val prefs by lazy { getSharedPreferences(SyncService.PREFS_NAME, Context.MODE_PRIVATE) }
 
     /** 服务发布的状态变了就地刷新界面，否则停留在本界面时显示的是过期值。 */
@@ -128,6 +133,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // 桌面图标拉起的新任务不带排除标志，直接改当前任务的标志，避免重建任务造成闪屏。
+        hideRecents.value = prefs.getBoolean(KEY_HIDE_RECENTS, false)
+        applyRecentsVisibility(hideRecents.value)
+
         setContent {
             // 必须跟随系统暗色，否则与 values-night 窗口背景对不上（审查 R-22）。
             MaterialTheme(
@@ -149,6 +158,7 @@ class MainActivity : ComponentActivity() {
                         smsPermissionsGranted = smsPermissionsGranted.value,
                         notificationAccessGranted = notificationAccessGranted.value,
                         feedback = feedback.value,
+                        hideRecents = hideRecents.value,
                         onSave = { endpoint, pairingKey ->
                             // `ws://` 是明文，只允许指向私有 / 回环地址，见 [cleartextTargetAllowed]。
                             if (!cleartextTargetAllowed(endpoint)) {
@@ -187,12 +197,26 @@ class MainActivity : ComponentActivity() {
         }.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
+                        onToggleHideRecents = { hidden ->
+                            prefs.edit().putBoolean(KEY_HIDE_RECENTS, hidden).apply()
+                            hideRecents.value = hidden
+                            applyRecentsVisibility(hidden)
+                        },
         if (wanted.isEmpty()) {
             // 已全授予就不弹系统框，但仍要给反馈，否则像按钮没反应。
             smsPermissionsGranted.value = hasSmsPermissions()
             feedback.value = getString(R.string.feedback_permissions_granted)
             return
         }
+    /**
+     * 直接改当前任务的排除标志（API 23+），不重建任务。
+     * 重建会让窗口“出现→消失→再现”，是打开应用闪一下的根因。
+     */
+    private fun applyRecentsVisibility(hidden: Boolean) {
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        activityManager.appTasks.forEach { it.setExcludeFromRecents(hidden) }
+    }
+
         permissionLauncher.launch(wanted.toTypedArray())
     }
 
@@ -301,6 +325,11 @@ private fun ConfigScreen(
 
     Scaffold(
         topBar = {
+
+    companion object {
+        /** 界面开关的落盘键；任务标志每次启动时按它重新对齐。 */
+        private const val KEY_HIDE_RECENTS = "hideRecents"
+    }
             CenterAlignedTopAppBar(
                 title = { Text(stringResource(R.string.app_name)) },
                 navigationIcon = {
@@ -315,11 +344,13 @@ private fun ConfigScreen(
     ) { padding ->
         Column(
             modifier = Modifier
+    hideRecents: Boolean,
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+    onToggleHideRecents: (Boolean) -> Unit,
             OutlinedTextField(
                 value = endpoint,
                 onValueChange = { endpoint = it },
@@ -483,6 +514,32 @@ private fun ConfigScreen(
                     color = MaterialTheme.colorScheme.secondary,
                 )
             }
+            // 后台卡片开关：只影响最近任务列表的可见性，不影响同步服务本身。
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = if (hideRecents) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = null,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.title_hide_recents),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(
+                        text = stringResource(
+                            if (hideRecents) R.string.desc_hide_recents_on else R.string.desc_hide_recents_off,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                Switch(checked = hideRecents, onCheckedChange = onToggleHideRecents)
+            }
+
         }
     }
 }
