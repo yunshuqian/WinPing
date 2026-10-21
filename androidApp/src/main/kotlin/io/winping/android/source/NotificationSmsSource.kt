@@ -19,7 +19,7 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
     override val name: String = "notification-listener"
 
     override fun start(onMessage: (RawSms) -> Unit) {
-        // 只刷新包名，绝不重置时间窗 —— 重置会把此刻发布的新通知判成 stale 丢掉（审查 R-18②）。
+        // 只刷新包名，不碰任何时间状态。
         smsPackage = Telephony.Sms.getDefaultSmsPackage(context).orEmpty()
 
         // 重入保护：重复 start 只刷新包名（审查 R-18②）。
@@ -43,9 +43,6 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
 
         @Volatile private var smsPackage: String = ""
 
-        /** 时间窗起点 = 监听器连上的时刻：onListenerConnected 会重放存量通知，必须挡掉（审查 R-18②）。 */
-        @Volatile private var windowStart: Long = 0
-
         @Volatile private var relay: ((RawSms) -> Unit)? = null
 
         private val buffered = ArrayDeque<RawSms>()
@@ -54,12 +51,10 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
         /** 由 [WinPingNotificationListener.onListenerConnected] 调用。 */
         fun onListenerConnected(defaultSmsPackage: String) {
             if (defaultSmsPackage.isNotBlank()) smsPackage = defaultSmsPackage
-            windowStart = System.currentTimeMillis()
-            Log.i(TAG, "notification listener connected (pkg=$smsPackage), replay window starts now")
+            Log.i(TAG, "notification listener connected (pkg=$smsPackage)")
         }
 
         fun onListenerDisconnected() {
-            // 时间窗不清零：清零会让断开期间被重放的通知又变成新鲜消息。
             Log.i(TAG, "notification listener disconnected")
         }
 
@@ -76,7 +71,10 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
         fun dispatch(sbn: StatusBarNotification) {
             if (sbn.packageName != smsPackage) return
 
-            if (sbn.postTime < windowStart) {
+            // 按新鲜度挡 stale：onListenerConnected 会重放全部存量通知，老的直接丢；
+            // 断连期间刚到的新通知（≤ FRESH_WINDOW_MS）必须放行，否则监听重连就把它们永久吞掉。
+            // 重放不会重复落地：窗口与 SyncService 判重窗口同值，已上报过的会被 Deduplicator 收敛。
+            if (sbn.postTime < System.currentTimeMillis() - FRESH_WINDOW_MS) {
                 Log.i(TAG, "sms notification dropped: stale")
                 return
             }
