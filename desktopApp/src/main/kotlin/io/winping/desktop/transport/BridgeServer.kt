@@ -1,6 +1,7 @@
 package io.winping.desktop.transport
 
 import io.winping.core.Envelope
+import io.winping.core.Sealer
 import io.winping.desktop.sink.LandResult
 import io.winping.desktop.sink.Sink
 import io.winping.protocol.Frame
@@ -27,8 +28,14 @@ class BridgeServer(
     private val pairingKey: String,
     private val sink: Sink,
     private val log: (String) -> Unit = {},
+    /** 必传：桌面端不允许以明文模式启动，避免漏配时静默降级。 */
+    sealer: Sealer,
     private val onPeerPresenceChanged: (Boolean) -> Unit = {},
 ) : WebSocketServer(bindAddress) {
+
+    /** 端到端加密器；刷新密钥时随 [updatePairingKey] 一并重建。 */
+    @Volatile
+    private var sealer: Sealer = sealer
 
     private class Session(var authed: Boolean = false)
 
@@ -54,9 +61,11 @@ class BridgeServer(
      * 运行中更换配对密钥（界面「刷新密钥」），对**后续握手**生效；
      * 已鉴权的既有连接不受影响 —— 刷新不该把正在用的手机踢下线。
      */
-    fun updatePairingKey(newKey: String) {
+    fun updatePairingKey(newKey: String, newSealer: Sealer) {
         require(newKey.isNotEmpty()) { "pairing key must not be empty" }
+        // 摘要与加解密密钥必须原子一起换：分开换会留下「已能握手却按旧 key 解不开密文」的窗口。
         expectedKeyDigest = sha256(newKey)
+        sealer = newSealer
     }
 
     override fun onStart() {
@@ -150,7 +159,15 @@ class BridgeServer(
             conn.close()
             return
         }
-        val envelope = frame.envelope
+
+        // 先解封再落地：解不开（密钥错/密文被篡改）回 stored=false 让手机留队，绝不静默丢弃。
+        val envelope = runCatching { sealer.open(frame.envelope) }
+            .onFailure { log("transport/lan: unseal failed: ${it.message}") }
+            .getOrNull()
+        if (envelope == null) {
+            send(conn, Frame.Ack(id = frame.envelope.id, stored = false, mode = ""))
+            return
+        }
 
         val result = runCatching { sink.deliver(envelope) }
             .getOrElse { LandResult.failed(it.message ?: "deliver failed") }

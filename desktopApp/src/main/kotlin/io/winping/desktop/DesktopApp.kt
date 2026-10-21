@@ -1,5 +1,6 @@
 package io.winping.desktop
 
+import io.winping.core.AesGcmSealer
 import io.winping.core.Envelope
 import io.winping.core.ProtocolDefaults
 import io.winping.data.JvmTextFile
@@ -179,6 +180,7 @@ class DesktopApp(
         bindAddress = InetSocketAddress(cfg.listenHost, cfg.listenPort),
         path = cfg.path,
         pairingKey = cfg.pairingKey,
+        sealer = AesGcmSealer(cfg.pairingKey),
         sink = sink,
         log = log,
         onPeerPresenceChanged = ::onPeerPresenceChanged,
@@ -204,7 +206,8 @@ class DesktopApp(
     /** 界面「刷新密钥」：生成新密钥 → 落盘 → 对后续握手即时生效。返回新密钥供界面展示。 */
     fun refreshPairingKey(): String {
         val newKey = Config.newPairingKey()
-        server.updatePairingKey(newKey)
+        // 鉴权摘要与解封密钥用同一把、原子一起换：新密钥握手一通过，密文也得立刻能解。
+        server.updatePairingKey(newKey, AesGcmSealer(newKey))
         pairingKey = newKey
         log("transport/lan: pairing key refreshed (restart 后仍生效)")
         return newKey
