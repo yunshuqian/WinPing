@@ -12,10 +12,7 @@ dependencies {
     // UI 一律用 Compose Desktop Material 3 + Material Icons，不手写样式（见 ARCHITECTURE.md §9）
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
-    // 刻意不用 materialIconsExtended：那是个 36 MB 的图标全集 jar，桌面端没有 R8 可裁，
-    // 会整包顶着体积（进度 10-20 §七 / §九#7）。全窗口只用 material-icons-core
-    // （随 material3 带入）里已有的那几个图标。
-    implementation(libs.kotlinx.coroutines.swing)
+    // 刻意不用 materialIconsExtended：36 MB 图标全集，桌面端没有 R8 可裁，会整包顶体积。
 
     // 桌面端唯一引入的非 UI 第三方库：WebSocket 服务端。不自己手写 RFC6455。
     implementation(libs.java.websocket)
