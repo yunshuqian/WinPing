@@ -18,7 +18,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** 出站适配器之一：局域网 WebSocket 客户端，负责建连鉴权、发信封、等 ACK；业务判断都在 core。 */
+/**
+ * 出站适配器之一：局域网 WebSocket 客户端，负责建连鉴权、发信封、等 ACK。
+ * 只搬运信封，不负责加密：加密封装由 core 的 `EncryptedTransport` 统一施加（见 ARCHITECTURE §4.1.1）。
+ */
 class WebSocketTransport(
     private val url: String,
     private val pairingKey: String,
@@ -31,11 +34,11 @@ class WebSocketTransport(
 
     override val route: String = Envelope.ROUTE_LAN
 
-    private val client = OkHttpClient.Builder()
-        // 心跳仅兜底探活（断链靠 ACK 超时发现），60s 足够；太频在空闲期白耗电。
-        .pingInterval(60, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .build()
+    /**
+     * 复用进程级 client：每个 OkHttpClient 自带连接池与 Dispatcher 线程池，
+     * 逐 transport 新建会在配置重建/探活时累积线程与连接（审查 R-44）。
+     */
+    private val client: OkHttpClient = LanHttpClient.shared
 
     private val open = AtomicBoolean(false)
 
@@ -184,4 +187,17 @@ class WebSocketTransport(
         const val ACK_TIMEOUT_MS = 8_000L
         const val CLOSE_NORMAL = 1000
     }
+}
+
+/**
+ * 局域网 WebSocket 共用的 OkHttpClient。
+ * 连接池与线程池挂在 client 上，必须进程内单例；单个 WebSocket 关闭只该关 socket，不该销毁 client。
+ */
+internal object LanHttpClient {
+    val shared: OkHttpClient = OkHttpClient.Builder()
+        // 心跳仅兜底探活（断链靠 ACK 超时发现），60s 足够；太频在空闲期白耗电。
+        .pingInterval(60, TimeUnit.SECONDS)
+        // 短信连接靠 ACK 判断存活，读超时必须关闭，否则长空闲会被 OkHttp 误杀。
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
 }

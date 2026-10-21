@@ -144,8 +144,9 @@ class MainActivity : ComponentActivity() {
             ) {
                 Surface {
                     ConfigScreen(
+                        // 不预填本机地址：空白逼用户填桌面端 IP 或走自动发现（审查 R-42）。
                         initialEndpoint = prefs
-                            .getString(SyncService.KEY_ENDPOINT, SyncService.DEFAULT_ENDPOINT)
+                            .getString(SyncService.KEY_ENDPOINT, "")
                             .orEmpty(),
                         initialPairingKey = prefs
                             .getString(SyncService.KEY_PAIRING_KEY, "")
@@ -157,22 +158,37 @@ class MainActivity : ComponentActivity() {
                         lastSyncedAt = lastSyncedAt.value,
                         smsPermissionsGranted = smsPermissionsGranted.value,
                         notificationAccessGranted = notificationAccessGranted.value,
-                        feedback = feedback.value,
                         hideRecents = hideRecents.value,
+                        feedback = feedback.value,
                         onSave = { endpoint, pairingKey ->
-                            // `ws://` 是明文，只允许指向私有 / 回环地址，见 [cleartextTargetAllowed]。
-                            if (!cleartextTargetAllowed(endpoint)) {
-                                feedback.value = getString(R.string.feedback_endpoint_not_private)
-                            } else {
-                                prefs.edit()
-                                    .putString(SyncService.KEY_ENDPOINT, endpoint)
-                                    .putString(SyncService.KEY_PAIRING_KEY, pairingKey)
-                                    .apply()
-                                ContextCompat.startForegroundService(
-                                    this,
-                                    Intent(this, SyncService::class.java),
-                                )
-                                feedback.value = getString(R.string.feedback_starting)
+                            // scheme 白名单先于明文校验：非 ws/wss 不进 transportFor，避免主线程抛异常（审查 R-40）。
+                            when (checkEndpoint(endpoint)) {
+                                EndpointCheck.OK -> {
+                                    prefs.edit()
+                                        .putString(SyncService.KEY_ENDPOINT, endpoint)
+                                        .putString(SyncService.KEY_PAIRING_KEY, pairingKey)
+                                        .apply()
+                                    ContextCompat.startForegroundService(
+                                        this,
+                                        Intent(this, SyncService::class.java),
+                                    )
+                                    feedback.value = getString(R.string.feedback_starting)
+                                }
+
+                                EndpointCheck.BLANK ->
+                                    feedback.value = getString(R.string.feedback_endpoint_blank)
+
+                                EndpointCheck.LOOPBACK ->
+                                    feedback.value = getString(R.string.feedback_endpoint_loopback)
+
+                                EndpointCheck.NOT_PRIVATE ->
+                                    feedback.value = getString(R.string.feedback_endpoint_not_private)
+
+                                EndpointCheck.CLOUD_NOT_READY ->
+                                    feedback.value = getString(R.string.feedback_endpoint_cloud_not_ready)
+
+                                EndpointCheck.UNSUPPORTED ->
+                                    feedback.value = getString(R.string.feedback_endpoint_unsupported)
                             }
                         },
                         onRequestPermissions = ::requestPermissions,
@@ -181,10 +197,24 @@ class MainActivity : ComponentActivity() {
                             stopService(Intent(this, SyncService::class.java))
                             feedback.value = getString(R.string.feedback_stopped)
                         },
+                        onToggleHideRecents = { hidden ->
+                            prefs.edit().putBoolean(KEY_HIDE_RECENTS, hidden).apply()
+                            hideRecents.value = hidden
+                            applyRecentsVisibility(hidden)
+                        },
                     )
                 }
             }
         }
+    }
+
+    /**
+     * 直接改当前任务的排除标志（API 23+），不重建任务。
+     * 重建会让窗口“出现→消失→再现”，是打开应用闪一下的根因。
+     */
+    private fun applyRecentsVisibility(hidden: Boolean) {
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        activityManager.appTasks.forEach { it.setExcludeFromRecents(hidden) }
     }
 
     private fun requestPermissions() {
@@ -197,26 +227,12 @@ class MainActivity : ComponentActivity() {
         }.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-                        onToggleHideRecents = { hidden ->
-                            prefs.edit().putBoolean(KEY_HIDE_RECENTS, hidden).apply()
-                            hideRecents.value = hidden
-                            applyRecentsVisibility(hidden)
-                        },
         if (wanted.isEmpty()) {
             // 已全授予就不弹系统框，但仍要给反馈，否则像按钮没反应。
             smsPermissionsGranted.value = hasSmsPermissions()
             feedback.value = getString(R.string.feedback_permissions_granted)
             return
         }
-    /**
-     * 直接改当前任务的排除标志（API 23+），不重建任务。
-     * 重建会让窗口“出现→消失→再现”，是打开应用闪一下的根因。
-     */
-    private fun applyRecentsVisibility(hidden: Boolean) {
-        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        activityManager.appTasks.forEach { it.setExcludeFromRecents(hidden) }
-    }
-
         permissionLauncher.launch(wanted.toTypedArray())
     }
 
@@ -249,32 +265,70 @@ class MainActivity : ComponentActivity() {
      */
     private fun hasNotificationAccess(): Boolean = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
 
-    private fun hasSmsPermissions(): Boolean = ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) ==
-        PackageManager.PERMISSION_GRANTED
+    /**
+     * 两个权限缺一不可：RECEIVE_SMS 管广播，READ_SMS 管收件箱观察。
+     * 只授前者时界面会显示正常，但收件箱来源读取时会在主线程抛 SecurityException（审查 R-41）。
+     */
+    private fun hasSmsPermissions(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) ==
+            PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) ==
+            PackageManager.PERMISSION_GRANTED
 
     /**
-     * 明文目标校验：`ws://` 只允许指向私有 / 回环地址。
+     * 保存前校验：只接受 ws:// / wss://；`winping-cloud://` 尚未实现，明确拒绝而不是进入退避循环。
+     * 手机端回环地址等于连自己，必须单独拦下。未知 scheme 一律不落盘（审查 R-40 / R-42）。
+     */
+    private fun checkEndpoint(endpoint: String): EndpointCheck {
+        if (endpoint.isBlank()) return EndpointCheck.BLANK
+        val host = runCatching { URI(endpoint).host }.getOrNull()
+        return when {
+            endpoint.startsWith("ws://") -> when {
+                host.isNullOrBlank() -> EndpointCheck.UNSUPPORTED
+                isLoopbackHost(host) -> EndpointCheck.LOOPBACK
+                !cleartextTargetAllowed(endpoint) -> EndpointCheck.NOT_PRIVATE
+                else -> EndpointCheck.OK
+            }
+
+            endpoint.startsWith("wss://") ->
+                if (host.isNullOrBlank()) EndpointCheck.UNSUPPORTED else EndpointCheck.OK
+
+            endpoint.startsWith("winping-cloud://") -> EndpointCheck.CLOUD_NOT_READY
+            else -> EndpointCheck.UNSUPPORTED
+        }
+    }
+
+    /** 手机上 `127.0.0.1` / `localhost` 指向手机自身，不是桌面端。 */
+    private fun isLoopbackHost(host: String): Boolean {
+        if (host.equals("localhost", ignoreCase = true)) return true
+        if (host == "::1" || host == "[::1]") return true
+        return host.substringBefore('.').toIntOrNull() == 127
+    }
+
+    private enum class EndpointCheck { OK, BLANK, LOOPBACK, NOT_PRIVATE, CLOUD_NOT_READY, UNSUPPORTED }
+
+    /**
+     * 明文目标校验：只在 scheme 已判定为 `ws://` 时调用。
      * `network-security-config` 不支持 CIDR，只能在代码里把关；`wss://` 不受限。
+     * 回环地址在这里之前已被拒绝，因此只放行 RFC 1918 私有网段与 `.local`。
      */
     private fun cleartextTargetAllowed(endpoint: String): Boolean {
-        if (endpoint.startsWith("wss://")) return true
-        if (!endpoint.startsWith("ws://")) return true
-
         val host = runCatching { URI(endpoint).host }.getOrNull() ?: return false
-        if (host.equals("localhost", ignoreCase = true)) return true
-        if (host.equals("::1")) return true
         if (host.endsWith(".local", ignoreCase = true)) return true
 
-        // RFC 1918 私有网段 + 回环。局域网直连是唯一被支持的 ws:// 用法。
         val octets = host.split('.')
         if (octets.size != 4) return false
         val nums = octets.map { it.toIntOrNull() ?: return false }
         if (nums.any { it !in 0..255 }) return false
         val (a, b) = nums
-        return a == 127 ||
-            a == 10 ||
+        return a == 10 ||
             (a == 172 && b in 16..31) ||
             (a == 192 && b == 168)
+    }
+
+    companion object {
+        /** 界面开关的落盘键；任务标志每次启动时按它重新对齐。 */
+        private const val KEY_HIDE_RECENTS = "hideRecents"
     }
 }
 
@@ -290,11 +344,13 @@ private fun ConfigScreen(
     lastSyncedAt: Long,
     smsPermissionsGranted: Boolean,
     notificationAccessGranted: Boolean,
+    hideRecents: Boolean,
     feedback: String?,
     onSave: (endpoint: String, pairingKey: String) -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onStopService: () -> Unit,
+    onToggleHideRecents: (Boolean) -> Unit,
 ) {
     var endpoint by rememberSaveable { mutableStateOf(initialEndpoint) }
     var pairingKey by rememberSaveable { mutableStateOf(initialPairingKey) }
@@ -325,11 +381,6 @@ private fun ConfigScreen(
 
     Scaffold(
         topBar = {
-
-    companion object {
-        /** 界面开关的落盘键；任务标志每次启动时按它重新对齐。 */
-        private const val KEY_HIDE_RECENTS = "hideRecents"
-    }
             CenterAlignedTopAppBar(
                 title = { Text(stringResource(R.string.app_name)) },
                 navigationIcon = {
@@ -344,13 +395,11 @@ private fun ConfigScreen(
     ) { padding ->
         Column(
             modifier = Modifier
-    hideRecents: Boolean,
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-    onToggleHideRecents: (Boolean) -> Unit,
             OutlinedTextField(
                 value = endpoint,
                 onValueChange = { endpoint = it },
@@ -465,6 +514,32 @@ private fun ConfigScreen(
                 Text(stringResource(R.string.action_notification_access))
             }
 
+            // 后台卡片开关：只影响最近任务列表的可见性，不影响同步服务本身。
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = if (hideRecents) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = null,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.title_hide_recents),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(
+                        text = stringResource(
+                            if (hideRecents) R.string.desc_hide_recents_on else R.string.desc_hide_recents_off,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                Switch(checked = hideRecents, onCheckedChange = onToggleHideRecents)
+            }
+
             // 四态一览：服务 / 传输 / 短信权限 / 通知使用权（审查 R-19）。
             StatusRow(
                 ok = serviceRunning,
@@ -514,32 +589,6 @@ private fun ConfigScreen(
                     color = MaterialTheme.colorScheme.secondary,
                 )
             }
-            // 后台卡片开关：只影响最近任务列表的可见性，不影响同步服务本身。
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = if (hideRecents) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                    contentDescription = null,
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.title_hide_recents),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Text(
-                        text = stringResource(
-                            if (hideRecents) R.string.desc_hide_recents_on else R.string.desc_hide_recents_off,
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                }
-                Switch(checked = hideRecents, onCheckedChange = onToggleHideRecents)
-            }
-
         }
     }
 }

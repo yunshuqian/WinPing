@@ -41,5 +41,9 @@
     <string name="feedback_permissions_denied">部分权限被拒绝：可在系统设置里补授</string>
     <string name="feedback_starting">正在启动同步服务…</string>
     <string name="feedback_stopped">同步服务已停止；已收短信仍留在队列里，下次启动会继续补发</string>
-    <string name="feedback_endpoint_not_private">明文 ws:// 只允许连私有地址（10./172.16-31./192.168. 或 localhost）：请填桌面端的局域网 IP</string>
+    <string name="feedback_endpoint_blank">请填桌面端的局域网地址，或点「自动发现桌面端」</string>
+    <string name="feedback_endpoint_loopback">127.0.0.1 / localhost 指向手机自己：请填桌面端的局域网 IP</string>
+    <string name="feedback_endpoint_not_private">明文 ws:// 只允许连私有地址（10./172.16-31./192.168.）：请填桌面端的局域网 IP</string>
+    <string name="feedback_endpoint_unsupported">地址格式不支持：只填桌面端的 ws:// 或 wss:// 地址</string>
+    <string name="feedback_endpoint_cloud_not_ready">云端中转尚未实现：请先使用局域网 ws:// 地址</string>
 </resources>

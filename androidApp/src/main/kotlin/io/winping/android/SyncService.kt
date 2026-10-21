@@ -16,9 +16,10 @@ import io.winping.android.discovery.BeaconDiscovery
 import io.winping.android.source.InboxPollSource
 import io.winping.android.source.NotificationSmsSource
 import io.winping.android.source.SmsBroadcastSource
-import io.winping.android.transport.CloudTransport
 import io.winping.android.transport.WebSocketTransport
+import io.winping.core.AesGcmSealer
 import io.winping.core.Deduplicator
+import io.winping.core.EncryptedTransport
 import io.winping.core.Outbox
 import io.winping.core.ProtocolDefaults
 import io.winping.core.ScoringCodeExtractor
@@ -86,15 +87,16 @@ class SyncService : Service() {
         )
     }
 
-    /** 按 endpoint scheme 选传输适配器 —— LAN 与云端的唯一分叉点（ADR-002）。 */
-    private fun transportFor(endpoint: String, deviceId: String, pairingKey: String): Transport = when {
-        endpoint.startsWith("ws://") || endpoint.startsWith("wss://") ->
-            WebSocketTransport(endpoint, pairingKey, deviceId)
+    /** 按 endpoint scheme 选传输适配器；未知 scheme 返回 null，由调用方拒绝而不是抛异常（审查 R-40）。 */
+    private fun transportFor(endpoint: String, deviceId: String, pairingKey: String): Transport? {
+        val base = when {
+            endpoint.startsWith("ws://") || endpoint.startsWith("wss://") ->
+                WebSocketTransport(endpoint, pairingKey, deviceId)
 
-        endpoint.startsWith(CloudTransport.SCHEME) ->
-            CloudTransport(endpoint, deviceId)
-
-        else -> throw IllegalArgumentException("unsupported endpoint scheme: $endpoint")
+            else -> return null
+        }
+        // 加密守在端口边界：局域网与未来的云端共用这一层，适配器只搬运密文（ARCHITECTURE §4.1.1）。
+        return EncryptedTransport(base, AesGcmSealer(pairingKey))
     }
 
     /**
@@ -103,19 +105,26 @@ class SyncService : Service() {
      */
     private fun ensurePipeline() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val endpoint = prefs.getString(KEY_ENDPOINT, DEFAULT_ENDPOINT) ?: DEFAULT_ENDPOINT
+        // 不设默认地址：手机上的 127.0.0.1 是它自己，未配置时就让管道保持不可用（审查 R-42）。
+        val endpoint = prefs.getString(KEY_ENDPOINT, "").orEmpty()
         val pairingKey = prefs.getString(KEY_PAIRING_KEY, "").orEmpty()
         if (endpoint == activeEndpoint && pairingKey == activePairingKey) return
 
-        // 不杀发送循环：循环每轮重取 [transport]，换完踢 [nudge] 唤醒它用新配置重连。
-        if (::transport.isInitialized) transport.close()
-
-        // 必须先定传输再建 outbox：route 由实际选中的适配器决定（审查 R-20）。
+        // 先定传输再拆旧的：配置非法时保留原管道，避免把可用连接关掉。
         val newTransport = transportFor(
             endpoint = endpoint,
             deviceId = deviceId,
             pairingKey = pairingKey,
         )
+        if (newTransport == null) {
+            // 云端 scheme 也走这里：未实现前不进入退避空转，界面保存时已拦截（审查 R-40）。
+            Log.e(TAG, "endpoint rejected (unsupported or cloud not implemented): $endpoint")
+            return
+        }
+
+        // 不杀发送循环：循环每轮重取 [transport]，换完踢 [nudge] 唤醒它用新配置重连。
+        if (::transport.isInitialized) transport.close()
+
         transport = newTransport
         outbox = Outbox(
             store = JsonlOutboxStore(
@@ -138,6 +147,12 @@ class SyncService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, buildNotification())
         ensurePipeline()
+        if (!::transport.isInitialized || !::outbox.isInitialized) {
+            Log.e(TAG, "pipeline unavailable; stop service instead of running empty")
+            publishState(STATE_STOPPED)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startSources()
         startDrainLoop()
         // 发布真实状态供界面读取，而不是「点过按钮」的局部布尔（审查 R-19）。
@@ -228,6 +243,8 @@ class SyncService : Service() {
      */
     private suspend fun maybeRediscover(failures: Int) {
         if (failures < REDISCOVER_AFTER_FAILURES) return
+        // 只有局域网 ws:// 才配用信标自愈；wss:// / 云端地址不能被局域网信标覆盖。
+        if (activeEndpoint?.startsWith("ws://") != true) return
         val now = System.currentTimeMillis()
         if (now - lastRediscoverAt < REDISCOVER_MIN_INTERVAL_MS) return
         lastRediscoverAt = now
@@ -373,9 +390,6 @@ class SyncService : Service() {
         const val KEY_PENDING = "pendingCount"
 
         const val KEY_LAST_SYNCED = "lastSyncedAt"
-
-        /** 默认连回本机，端口与路径与桌面端共用 [ProtocolDefaults]。 */
-        val DEFAULT_ENDPOINT: String = ProtocolDefaults.DEFAULT_ENDPOINT
 
         private const val CHANNEL_ID = "winping_sync"
         private const val NOTIFICATION_ID = 1

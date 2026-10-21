@@ -3,61 +3,112 @@ package io.winping.android.source
 import android.content.Context
 import android.database.ContentObserver
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 import android.provider.Telephony
-import io.winping.android.SyncService
+import android.util.Log
+import io.winping.core.ProtocolDefaults
 import io.winping.core.RawSms
 import io.winping.core.SmsSource
 
 /**
  * 入站适配器之二：观察收件箱变更，兜底不派发 `SMS_RECEIVED` 的 ROM。
- * 启动时补拉漏收消息：服务停止/升级期间收到的短信不会永久丢失。
- * 与广播、通知可能重复上报，由 core 的 Deduplicator 收敛；只报基线之后的新增，不回放历史。
+ * 与 [SmsBroadcastSource] 可能重复上报，由 core 的 Deduplicator 收敛；只报基线后新增，不回放历史。
+ *
+ * 查询、注册与回调全部落在专用 HandlerThread：ContentResolver 查询属于磁盘读，
+ * 放主线程会触发 StrictMode 磁盘读告警，收件箱大时还可能 ANR（审查 R-43）。
+ * READ_SMS 缺失时读取会抛 SecurityException，必须就地停用本来源，不能让异常冒到进程（审查 R-41）。
  */
 class InboxPollSource(private val context: Context) : SmsSource {
 
     override val name: String = "inbox-observer"
 
+    @Volatile
     private var observer: ContentObserver? = null
 
-    private val prefs by lazy {
-        context.getSharedPreferences(SyncService.PREFS_NAME, Context.MODE_PRIVATE)
-    }
+    @Volatile
+    private var thread: HandlerThread? = null
 
-    /** 已处理的最大收件箱 `_id`，跨进程保留；0 表示还没处理过。 */
-    private var baseline: Long = 0L
+    /** start/stop 可能来自主线程，回调在 worker 线程，用 volatile + generation 防止旧线程复活。 */
+    @Volatile
+    private var running = false
+
+    @Volatile
+    private var generation = 0
+    private var baseline: Long = NO_BASELINE
 
     override fun start(onMessage: (RawSms) -> Unit) {
-        if (observer != null) return
-        baseline = prefs.getLong(KEY_BASELINE_ID, 0L)
+        if (running) return
+        running = true
+        val gen = ++generation
 
-        // 先补拉再注册观察者：两者之间落库的短信会因 `_id > baseline` 被观察者接上，不会漏。
-        catchUp(onMessage)
+        val worker = HandlerThread("winping-inbox").apply { start() }
+        thread = worker
+        val handler = Handler(worker.looper)
 
-        val registered = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) {
-                drain(onMessage, sinceMillis = 0L)
+        handler.post {
+            if (!running || gen != generation) {
+                worker.quitSafely()
+                return@post
             }
+
+            val maxId = queryMaxId()
+            if (maxId == null) {
+                // 基线读不到就别占着 running，否则下一次 start() 会直接返回、永远不再重试。
+                running = false
+                worker.quitSafely()
+                return@post
+            }
+            baseline = maxId
+
+            val registered = object : ContentObserver(handler) {
+                override fun onChange(selfChange: Boolean) {
+                    if (running && gen == generation) drain(onMessage)
+                }
+            }
+            val registeredOk = runCatching {
+                context.contentResolver.registerContentObserver(
+                    Telephony.Sms.Inbox.CONTENT_URI,
+                    true,
+                    registered,
+                )
+            }.onFailure { Log.w(TAG, "inbox observer registration failed: ${it.message}") }
+                .isSuccess
+
+            // stop() 可能在注册完成前发生，这里补一次注销，避免观察者悬挂。
+            if (!registeredOk) {
+                running = false
+            }
+            if (!registeredOk || !running || gen != generation) {
+                runCatching { context.contentResolver.unregisterContentObserver(registered) }
+                worker.quitSafely()
+                return@post
+            }
+            observer = registered
         }
-        context.contentResolver.registerContentObserver(
-            Telephony.Sms.Inbox.CONTENT_URI,
-            true,
-            registered,
-        )
-        observer = registered
     }
 
     override fun stop() {
+        running = false
+        generation++
         observer?.let { runCatching { context.contentResolver.unregisterContentObserver(it) } }
         observer = null
+        thread?.quitSafely()
+        thread = null
     }
 
-    /** 启动补拉只回看 [CATCH_UP_WINDOW_MS]，避免首次安装把陈年旧码倒进剪贴板。 */
-    private fun catchUp(onMessage: (RawSms) -> Unit) {
-        drain(onMessage, sinceMillis = System.currentTimeMillis() - CATCH_UP_WINDOW_MS)
+    private fun drain(onMessage: (RawSms) -> Unit) {
+        try {
+            querySinceBaseline(onMessage)
+        } catch (e: SecurityException) {
+            // 运行中被撤权：停掉观察，避免每次变更都在同一线程再抛一次。
+            Log.w(TAG, "inbox read denied, stop watching: ${e.message}")
+            stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "inbox read failed: ${e.message}")
+        }
     }
 
-    private fun drain(onMessage: (RawSms) -> Unit, sinceMillis: Long) {
+    private fun querySinceBaseline(onMessage: (RawSms) -> Unit) {
         val projection = arrayOf(
             Telephony.Sms._ID,
             Telephony.Sms.ADDRESS,
@@ -69,31 +120,45 @@ class InboxPollSource(private val context: Context) : SmsSource {
             projection,
             "${Telephony.Sms._ID} > ?",
             arrayOf(baseline.toString()),
-            "${Telephony.Sms._ID} ASC",
+            "${Telephony.Sms.DATE} ASC",
         )?.use { cursor ->
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(0)
-                val from = cursor.getString(1).orEmpty()
                 val body = cursor.getString(2)
-                val receivedAt = cursor.getLong(3)
-
-                // 先推进基线再上报：正文为空的行也要推进，否则每次启动都会重新扫到它。
-                if (id > baseline) {
-                    baseline = id
-                    prefs.edit().putLong(KEY_BASELINE_ID, baseline).apply()
+                if (!body.isNullOrEmpty()) {
+                    onMessage(
+                        RawSms(
+                            from = cursor.getString(1).orEmpty(),
+                            body = body,
+                            receivedAt = cursor.getLong(3),
+                        ),
+                    )
                 }
-
-                if (body.isNullOrEmpty()) continue
-                if (sinceMillis > 0 && receivedAt < sinceMillis) continue
-                onMessage(RawSms(from = from, body = body, receivedAt = receivedAt))
+                if (id > baseline) baseline = id
             }
         }
     }
 
-    private companion object {
-        /** 首次安装/升级后最多补拉一天的短信：更早的验证码已经没有使用价值。 */
-        const val CATCH_UP_WINDOW_MS = 24 * 60 * 60 * 1000L
+    /** 读不到基线时返回 null：调用方据此放弃注册，而不是带着未知基线继续跑。 */
+    private fun queryMaxId(): Long? = try {
+        var max = NO_BASELINE
+        context.contentResolver.query(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            arrayOf("MAX(${Telephony.Sms._ID})"),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) max = cursor.getLong(0)
+        }
+        max
+    } catch (e: Exception) {
+        Log.w(TAG, "inbox baseline query failed: ${e.message}")
+        null
+    }
 
-        const val KEY_BASELINE_ID = "inboxBaselineId"
+    private companion object {
+        const val TAG = ProtocolDefaults.LOG_TAG
+        const val NO_BASELINE = 0L
     }
 }

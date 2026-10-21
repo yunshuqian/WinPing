@@ -32,7 +32,4 @@ object ProtocolDefaults {
 
     /** 日志 TAG。 */
     const val LOG_TAG = "WinPing"
-
-    /** 默认连回本机的 endpoint。由端口与路径派生，不在两端各写一份。 */
-    val DEFAULT_ENDPOINT: String = "ws://127.0.0.1:$PORT$PATH"
 }
