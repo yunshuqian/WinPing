@@ -7,7 +7,7 @@ import io.winping.core.Transport
 /**
  * 出站适配器之二（预留）：云端中转，只留契约与接入点，方案见 ARCHITECTURE.md / ADR-002。
  * 加密不在这里做：实现 [Transport] 即可，组装根会用 core 的 `EncryptedTransport` 统一封装，
- * 中转侧只能看到 `sealed` 密文（ARCHITECTURE §4.1.1）。
+ * 中转侧只能看到 `sealed` 密文（ARCHITECTURE §3.2）。
  */
 class CloudTransport(
     private val endpoint: String,

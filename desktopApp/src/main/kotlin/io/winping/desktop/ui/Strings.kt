@@ -11,7 +11,23 @@ object Strings {
 
     const val ACTION_REFRESH = "刷新"
     const val ACTION_REFRESH_KEY = "刷新密钥"
+    const val ACTION_CHANGE_PORT = "修改端口"
+    const val ACTION_CLEAR_HISTORY = "清空历史"
+    const val ACTION_APPLY = "应用"
+    const val ACTION_CANCEL = "取消"
+    const val ACTION_CLEAR = "清空"
     const val ACTION_OK = "知道了"
+
+    /** 运行中修改监听端口的对话框。 */
+    const val PORT_EDIT_TITLE = "修改监听端口"
+    const val PORT_EDIT_LABEL = "端口"
+    const val PORT_EDIT_HINT = "改完立即生效并记住；手机端「桌面端地址」需同步改成新端口，或重新点一次自动发现。"
+
+    fun portChangeFailed(reason: String): String = "无法改用该端口：$reason"
+
+    /** 清空历史前的确认弹窗。 */
+    const val CLEAR_HISTORY_TITLE = "清空历史记录"
+    const val CLEAR_HISTORY_BODY = "将删除桌面端保存的全部验证码历史，此操作不可撤销。"
 
     /** 右上角主题切换的三个选项。 */
     const val THEME_SYSTEM = "跟随系统"

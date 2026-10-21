@@ -19,6 +19,8 @@ bin/
 *.aab
 *.ap_
 *.so
+# 根目录残留的反编译/校验工具产物；源清单在 androidApp/src/main/
+/AndroidManifest.xml
 
 
 # ─── 本地调试产物 ─────────────────────────────────────

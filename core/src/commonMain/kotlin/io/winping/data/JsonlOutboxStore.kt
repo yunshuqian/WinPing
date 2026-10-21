@@ -23,10 +23,13 @@ class JsonlOutboxStore(
         entries += envelope
     }
 
-    override suspend fun remove(id: String) {
+    override suspend fun removeAll(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val targets = ids.toHashSet()
         val entries = entries()
         // 未命中直接返回，避免无谓地重写整份文件。
-        if (!entries.removeAll { it.id == id }) return
+        if (!entries.removeAll { it.id in targets }) return
+        // 整份文件只重写一次：一轮补发 N 条 ACK 不会变成 N 次全量重写（审查 R-48）。
         file.rewrite(EnvelopeLines.encodeAll(entries))
     }
 

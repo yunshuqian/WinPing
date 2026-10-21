@@ -53,6 +53,11 @@ data class Config(
         /** 托盘常驻开关的落盘文件，与密钥同目录；读不出按「开」。 */
         private const val TRAY_RESIDENT_FILE = "tray-resident.txt"
 
+        /** 监听端口的落盘文件，与密钥同目录；界面改端口后写这里，下次启动沿用。 */
+        private const val PORT_FILE = "port.txt"
+
+        private val PORT_RANGE = 1..65535
+
         /** 密钥字符集剔除 `0/O/1/I/L`：密钥要靠肉眼照抄到手机端，易混字符会让配对失败被误判成链路问题。 */
         private const val KEY_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
@@ -74,6 +79,27 @@ data class Config(
         fun defaultTrayResidentPath(): String {
             val home = System.getProperty("user.home") ?: "."
             return File(home, "${ProtocolDefaults.APP_DIR}${File.separator}${TRAY_RESIDENT_FILE}").path
+        }
+
+        fun defaultPortPath(): String {
+            val home = System.getProperty("user.home") ?: "."
+            return File(home, "${ProtocolDefaults.APP_DIR}${File.separator}${PORT_FILE}").path
+        }
+
+        /** 读取上次保存的端口；文件不存在/内容非法时返回 null，由调用方回退默认端口。 */
+        fun loadPort(path: String = defaultPortPath()): Int? = File(path).takeIf { it.isFile }
+            ?.let { runCatching { it.readText() }.getOrNull() }
+            ?.trim()
+            ?.toIntOrNull()
+            ?.takeIf { it in PORT_RANGE }
+
+        /** 尽力落盘、失败不报错，与密钥落盘同口径。 */
+        fun savePort(port: Int, path: String = defaultPortPath()) {
+            if (port !in PORT_RANGE) return
+            runCatching {
+                File(path).parentFile?.mkdirs()
+                File(path).writeText(port.toString())
+            }
         }
 
         /** 托盘常驻偏好：默认开（关窗隐藏到托盘）；文件不存在/读不出也按默认。 */
@@ -155,7 +181,7 @@ class DesktopApp(
 
     /**
      * 落地链：**幂等闸门 → 剪贴板 + 历史**。
-     * 闸门必须在最外层且用历史预热，顺序不能反（ARCHITECTURE §4.1）：否则 ACK 丢失的重发会重复写剪贴板/历史。
+     * 闸门必须在最外层且用历史预热，顺序不能反（ARCHITECTURE §3.1）：否则 ACK 丢失的重发会重复写剪贴板/历史。
      */
     private val guarded = DuplicateGuardSink(
         delegate = CompositeSink(
@@ -176,15 +202,17 @@ class DesktopApp(
         }
     }
 
-    private val server = BridgeServer(
-        bindAddress = InetSocketAddress(cfg.listenHost, cfg.listenPort),
-        path = cfg.path,
-        pairingKey = cfg.pairingKey,
-        sealer = AesGcmSealer(cfg.pairingKey),
-        sink = sink,
-        log = log,
-        onPeerPresenceChanged = ::onPeerPresenceChanged,
-    )
+    /** 当前生效的配对密钥，可被界面「刷新密钥」运行中更换（换掉同时落盘，重启后仍生效）。 */
+    @Volatile
+    private var pairingKey: String = cfg.pairingKey
+
+    /** 当次监听端口，界面可运行中更换；换完立即落盘，下次启动沿用。 */
+    @Volatile
+    private var listenPort: Int = cfg.listenPort
+
+    /** 当前 WS 服务实例；改端口时整体换新，不在原实例上重置。 */
+    @Volatile
+    private var server: BridgeServer = createServer(listenPort)
 
     /** WS 线程要读写间隔，主线程创建，故需 volatile 保证可见性。 */
     @Volatile
@@ -199,9 +227,15 @@ class DesktopApp(
     /** 低占用的进出判定要原子，否则判断与切换之间被连线事件插队。 */
     private val powerLock = Any()
 
-    /** 当前生效的配对密钥，可被界面「刷新密钥」运行中更换（换掉同时落盘，重启后仍生效）。 */
-    @Volatile
-    private var pairingKey: String = cfg.pairingKey
+    private fun createServer(port: Int): BridgeServer = BridgeServer(
+        bindAddress = InetSocketAddress(cfg.listenHost, port),
+        path = cfg.path,
+        pairingKey = pairingKey,
+        sealer = AesGcmSealer(pairingKey),
+        sink = sink,
+        log = log,
+        onPeerPresenceChanged = ::onPeerPresenceChanged,
+    )
 
     /** 界面「刷新密钥」：生成新密钥 → 落盘 → 对后续握手即时生效。返回新密钥供界面展示。 */
     fun refreshPairingKey(): String {
@@ -211,6 +245,52 @@ class DesktopApp(
         pairingKey = newKey
         log("transport/lan: pairing key refreshed (restart 后仍生效)")
         return newKey
+    }
+
+    /**
+     * 界面「修改端口」：先在新端口起服务，就绪后才停旧端口并落盘。
+     * 失败时旧监听保持原样（手机端不受影响），原因交给界面提示。
+     */
+    fun changePort(newPort: Int): StartOutcome {
+        if (newPort == listenPort) return StartOutcome.Ready
+
+        val candidate = createServer(newPort)
+        candidate.start()
+        val failure = candidate.awaitReady(BIND_TIMEOUT_MS)
+        if (failure != null) {
+            runCatching { candidate.stop(STOP_TIMEOUT_MS) }
+            return StartOutcome.BindFailed(failure.message ?: failure::class.simpleName ?: "bind failed")
+        }
+
+        val old = server
+        server = candidate
+        listenPort = newPort
+        Config.savePort(newPort)
+        restartBeacon()
+        // 旧端口的手机连接会被断开；手机端地址需同步改（或重新自动发现）。
+        runCatching { old.stop(STOP_TIMEOUT_MS) }
+        log("transport/lan: listening port changed to $newPort（手机端地址需同步修改）")
+        return StartOutcome.Ready
+    }
+
+    /** 信标载荷在创建时固定，换端口必须整体重建，不能只改间隔。 */
+    private fun restartBeacon() {
+        beacon?.stop()
+        beacon = if (cfg.enableBeacon) {
+            UdpBeacon(
+                port = cfg.beaconPort,
+                payload = beaconPayload(),
+                everyMs = if (lowPower) LOW_POWER_BEACON_MS else cfg.beaconIntervalMs,
+                log = log,
+            ).also { it.start() }
+        } else {
+            null
+        }
+    }
+
+    /** 界面「清空历史」：落盘与内存一起清；幂等闸门保留已见 id，旧消息重发仍不会重复落地。 */
+    fun clearHistory(): Boolean = history.clear().also { ok ->
+        log(if (ok) "sink/history: cleared" else "sink/history: clear failed")
     }
 
     /** 界面点历史条目：把这条重新写回剪贴板（剪贴板被别处覆盖后的兜底）。 */
@@ -300,6 +380,7 @@ class DesktopApp(
     fun snapshot(): UiState = UiState(
         status = status(),
         listen = listenLabel(),
+        port = listenPort,
         pairingKey = pairingKey,
         entries = history.entries().take(HISTORY_PREVIEW),
     )
@@ -310,14 +391,14 @@ class DesktopApp(
         return Strings.running(listenLabel(), elapsedSeconds)
     }
 
-    private fun listenLabel(): String = "${cfg.listenHost}:${cfg.listenPort}${cfg.path}"
+    private fun listenLabel(): String = "${cfg.listenHost}:$listenPort${cfg.path}"
 
     /** 信标只带定位所需的最少信息，不带短信内容。必须走 [Beacon] 序列化：手工拼 JSON 遇引号会产出畸形载荷。 */
     private fun beaconPayload(): String = Beacon.encode(
         Beacon(
             app = ProtocolDefaults.APP_ID,
             host = cfg.listenHost,
-            port = cfg.listenPort,
+            port = listenPort,
             path = cfg.path,
         ),
     )

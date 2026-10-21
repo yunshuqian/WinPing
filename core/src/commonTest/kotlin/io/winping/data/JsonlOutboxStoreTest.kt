@@ -57,7 +57,7 @@ class JsonlOutboxStoreTest {
         store.append(envelope(2))
         store.append(envelope(3))
 
-        store.remove("d-2")
+        store.removeAll(listOf("d-2"))
 
         assertEquals(listOf(1L, 3L), store.load().map { it.seq })
     }
@@ -69,13 +69,41 @@ class JsonlOutboxStoreTest {
         val store = files.store()
         store.append(envelope(1))
         store.append(envelope(2))
-        store.remove("d-2") // 命中一次，重写计数 +1
+        store.removeAll(listOf("d-2")) // 命中一次，重写计数 +1
         val afterHit = files.queue.rewrites
 
-        store.remove("d-2") // 再删同一条：已经没有了
+        store.removeAll(listOf("d-2")) // 再删同一条：已经没有了
 
         assertEquals(afterHit, files.queue.rewrites)
         assertEquals(listOf(1L), store.load().map { it.seq })
+    }
+
+    @Test
+    fun 批量移除只重写一次文件() = runTest {
+        // R-48：N 条 ACK 合并成一次重写，否则一轮补发就是 N 次全量写
+        val files = Files(FakeTextFile(), FakeTextFile())
+        val store = files.store()
+        store.append(envelope(1))
+        store.append(envelope(2))
+        store.append(envelope(3))
+        val before = files.queue.rewrites
+
+        store.removeAll(listOf("d-1", "d-3"))
+
+        assertEquals(before + 1, files.queue.rewrites)
+        assertEquals(listOf(2L), store.load().map { it.seq })
+    }
+
+    @Test
+    fun 空ACK列表不触发重写() = runTest {
+        val files = Files(FakeTextFile(), FakeTextFile())
+        val store = files.store()
+        store.append(envelope(1))
+        val before = files.queue.rewrites
+
+        store.removeAll(emptyList())
+
+        assertEquals(before, files.queue.rewrites)
     }
 
     @Test
@@ -85,7 +113,7 @@ class JsonlOutboxStoreTest {
         val first = files.store()
         first.append(envelope(1))
         first.saveSeq(1)
-        first.remove("d-1")
+        first.removeAll(listOf("d-1"))
         assertTrue(first.load().isEmpty())
 
         // 模拟进程重启：同一个目录、新的 store 实例

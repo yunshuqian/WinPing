@@ -2,7 +2,7 @@ package io.winping.core
 
 /**
  * 传输装饰器：所有 [Transport] 的出站信封都在这里统一加密，与具体通道无关。
- * LAN 与云端共用同一层，适配器只负责搬运密文，不感知明文字段（见 ARCHITECTURE §4.1.1）。
+ * LAN 与云端共用同一层，适配器只负责搬运密文，不感知明文字段（见 ARCHITECTURE §3.2）。
  */
 class EncryptedTransport(
     private val delegate: Transport,

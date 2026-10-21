@@ -71,7 +71,7 @@ class CompositeSink(
 }
 
 /**
- * 按 [Envelope.id] 的幂等闸门（ARCHITECTURE §4.1）：ACK 丢失导致的重发会被去重，不重复落地。
+ * 按 [Envelope.id] 的幂等闸门（ARCHITECTURE §3.1）：ACK 丢失导致的重发会被去重，不重复落地。
  * 重复 id 仍回「已存储」—— 手机端据此出队，再回失败只会让它永远重发。
  * `seenIds` 用历史记录预热，进程重启后早先已落地的 id 仍记得。
  */

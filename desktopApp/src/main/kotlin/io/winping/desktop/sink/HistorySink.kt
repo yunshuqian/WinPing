@@ -42,6 +42,14 @@ class HistorySink(
         loadLocked().asReversed().toList()
     }
 
+    /** 清空历史（落盘与内存）。先写文件、成功后换缓存，失败时旧数据仍可继续用。 */
+    fun clear(): Boolean = runCatching {
+        synchronized(lock) {
+            file.rewrite(emptyList())
+            cache = mutableListOf()
+        }
+    }.isSuccess
+
     /** 调用方必须持有 [lock]。 */
     private fun loadLocked(): MutableList<Envelope> = cache ?: EnvelopeLines.decodeAll(file.readLines()).toMutableList().also { cache = it }
 

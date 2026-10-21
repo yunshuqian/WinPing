@@ -27,8 +27,9 @@ class OutboxTest {
             items += envelope
         }
 
-        override suspend fun remove(id: String) {
-            items.removeAll { it.id == id }
+        override suspend fun removeAll(ids: Collection<String>) {
+            val targets = ids.toHashSet()
+            items.removeAll { it.id in targets }
         }
 
         override suspend fun loadSeq(): Long = seqHigh
@@ -50,7 +51,7 @@ class OutboxTest {
             delegate.append(envelope)
         }
 
-        override suspend fun remove(id: String) = delegate.remove(id)
+        override suspend fun removeAll(ids: Collection<String>) = delegate.removeAll(ids)
 
         override suspend fun loadSeq() = delegate.loadSeq()
 
@@ -106,7 +107,7 @@ class OutboxTest {
         // 这是 R-01 的核心场景：老实现只从「尚未 ACK 的条目」反推 seq，
         // 队列全部 ACK → 文件为空 → 重启后 seq 从 0 起 → id 复用 → 桌面端 key 冲突崩溃。
         val first = outbox().ingest(RawSms("106", "验证码 111111", 1_000L))!!
-        outbox().ack(first.id)
+        outbox().ackAll(listOf(first.id))
         assertTrue(store.items.isEmpty())
 
         val second = outbox().ingest(RawSms("106", "验证码 222222", 2_000L))!!
@@ -147,10 +148,21 @@ class OutboxTest {
         val outbox = outbox()
         val envelope = outbox.ingest(RawSms("106", "验证码 111111", 1_000L))!!
 
-        outbox.ack(envelope.id)
+        outbox.ackAll(listOf(envelope.id))
 
         assertTrue(outbox.pending().isEmpty())
         assertEquals(0, store.items.size)
+    }
+
+    @Test
+    fun 批量ACK只移除命中项() = runTest {
+        val outbox = outbox()
+        val first = outbox.ingest(RawSms("106", "验证码 111111", 1_000L))!!
+        val second = outbox.ingest(RawSms("107", "验证码 222222", 2_000L))!!
+
+        outbox.ackAll(listOf(first.id, "android-1-999"))
+
+        assertEquals(listOf(second.id), outbox.pending().map { it.id })
     }
 
     @Test

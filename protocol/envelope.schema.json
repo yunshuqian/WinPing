@@ -9,8 +9,8 @@
   "properties": {
     "v": {
       "type": "integer",
-      "const": 1,
-      "description": "协议版本号，接收方必须拒绝未知主版本。新增 sealed 字段时未递增，新旧端混用的兼容窗口见 ARCHITECTURE §4.1.1。"
+      "const": 2,
+      "description": "协议版本号（发送端固定为 2）。接收端兼容 v1 明文本；不认 v2 的旧桌面会整帧拒绝、手机留队重试，发版顺序必须先桌面后手机。见 ARCHITECTURE §3.2。"
     },
     "id": {
       "type": "string",

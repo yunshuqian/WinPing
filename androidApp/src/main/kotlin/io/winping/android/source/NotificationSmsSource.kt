@@ -69,6 +69,11 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
         /** 由 [WinPingNotificationListener] 调用。 */
         fun dispatch(sbn: StatusBarNotification) {
             if (sbn.packageName != smsPackage) return
+            // 群组摘要（「您有 3 条新消息」）与常驻通知不是单条短信：入队会给历史塞噪声，还可能提取出伪验证码。
+            if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 || sbn.isOngoing) {
+                Log.i(TAG, "sms notification dropped: summary/ongoing")
+                return
+            }
 
             // 按新鲜度挡 stale：onListenerConnected 会重放存量通知，用「连上时刻」当界会把断连期间的验证码永久吞掉。
             // 与 SyncService 判重窗口同值，重放已上报过的会被 Deduplicator 收敛。

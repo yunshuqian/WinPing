@@ -55,7 +55,9 @@ interface Transport {
 interface OutboxStore {
     suspend fun load(): List<Envelope>
     suspend fun append(envelope: Envelope)
-    suspend fun remove(id: String)
+
+    /** 批量移除已 ACK 的信封：实现必须只做一次落盘，避免一轮补发产生 O(N²) 写放大（审查 R-48）。 */
+    suspend fun removeAll(ids: Collection<String>)
 
     /** 已发放过的最大 seq；从未发放过时返回 0。 */
     suspend fun loadSeq(): Long

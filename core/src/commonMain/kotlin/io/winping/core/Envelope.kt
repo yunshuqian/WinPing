@@ -33,7 +33,7 @@ data class Envelope(
     val sealed: String? = null,
 ) {
     init {
-        require(v == VERSION) { "unsupported envelope version: $v" }
+        require(v in SUPPORTED_VERSIONS) { "unsupported envelope version: $v" }
         require(id.isNotBlank()) { "envelope id must not be blank" }
         require(seq > 0) { "seq must be positive" }
         require(body.length <= MAX_BODY_LENGTH) {
@@ -46,7 +46,14 @@ data class Envelope(
     }
 
     companion object {
-        const val VERSION = 1
+        /** 当前发送版本。v2 起正文可能只存在于 `sealed` 里；旧端不认 v2 会整帧拒绝、手机留队重试（审查 R-39）。 */
+        const val VERSION = 2
+
+        /**
+         * 接收端认可的版本。仍收 v1（旧手机明文）：发版顺序必须先桌面后手机，
+         * 桌面升级后旧手机还能继续用；反过来新手机撞旧桌面会被拒收，不丢数据。
+         */
+        val SUPPORTED_VERSIONS = setOf(1, VERSION)
 
         /** 正文长度上限，必须与 `protocol/envelope.schema.json` 的 `body.maxLength` 一致（R-08）。 */
         const val MAX_BODY_LENGTH = 4096

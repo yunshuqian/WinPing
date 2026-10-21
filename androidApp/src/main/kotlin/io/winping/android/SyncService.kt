@@ -1,26 +1,20 @@
 package io.winping.android
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
-import androidx.core.app.NotificationCompat
 import io.winping.android.discovery.BeaconDiscovery
+import io.winping.android.discovery.DiscoveryResult
 import io.winping.android.source.FRESH_WINDOW_MS
 import io.winping.android.source.InboxPollSource
 import io.winping.android.source.NotificationSmsSource
 import io.winping.android.source.SmsBroadcastSource
-import io.winping.android.transport.WebSocketTransport
-import io.winping.core.AesGcmSealer
+import io.winping.android.transport.TransportFactory
 import io.winping.core.Deduplicator
-import io.winping.core.EncryptedTransport
 import io.winping.core.Outbox
 import io.winping.core.ProtocolDefaults
 import io.winping.core.ScoringCodeExtractor
@@ -47,14 +41,26 @@ class SyncService : Service() {
     /** 用 Dispatchers.IO：这里全是 outbox 文件读写，放 CPU 池会占满计算线程（审查 R-14）。 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** 状态发布统一走这里，界面读的是同一份 prefs（审查 R-19）。 */
+    private val status = SyncStatusPublisher(this)
+
     private lateinit var deviceId: String
     private lateinit var outbox: Outbox
+
+    /** 发送循环在锁外读取，重建在锁内写入。 */
+    @Volatile
     private lateinit var transport: Transport
     private lateinit var sources: List<SmsSource>
 
     /** 当前管道对应的配置，与 prefs 不一致就重建（见 [ensurePipeline]）。 */
+    @Volatile
     private var activeEndpoint: String? = null
+
+    @Volatile
     private var activePairingKey: String? = null
+
+    /** 管道重建的串行锁：主线程保存配置与 IO 线程自动重发现可能同时进来（审查 R-52）。 */
+    private val pipelineLock = Any()
 
     /** 判重窗口跨管道重建保留，且与采集新鲜度同值：通知重放/启动补收不会重复落地，改配置也不重放。 */
     private val dedup = Deduplicator(windowMs = FRESH_WINDOW_MS)
@@ -77,7 +83,7 @@ class SyncService : Service() {
         deviceId = resolveDeviceId(prefs)
 
         // 通知渠道只需建一次，放 onStartCommand 里每次启动都会重复建（审查 R-35）。
-        createNotificationChannel()
+        SyncNotifications.createChannel(this)
 
         ensurePipeline()
 
@@ -89,22 +95,19 @@ class SyncService : Service() {
     }
 
     /** 按 endpoint scheme 选传输适配器；未知 scheme 返回 null，由调用方拒绝而不是抛异常（审查 R-40）。 */
-    private fun transportFor(endpoint: String, deviceId: String, pairingKey: String): Transport? {
-        val base = when {
-            endpoint.startsWith("ws://") || endpoint.startsWith("wss://") ->
-                WebSocketTransport(endpoint, pairingKey, deviceId)
-
-            else -> return null
-        }
-        // 加密守在端口边界：局域网与未来的云端共用这一层，适配器只搬运密文（ARCHITECTURE §4.1.1）。
-        return EncryptedTransport(base, AesGcmSealer(pairingKey))
-    }
+    private fun transportFor(endpoint: String, deviceId: String, pairingKey: String): Transport? =
+        TransportFactory.create(endpoint, deviceId, pairingKey)
 
     /**
      * 按当前 prefs 建传输与 outbox，配置没变则空操作。
      * 必须挂在这里：「保存并启动」只走 onStartCommand，不重跑 onCreate。
+     * 主线程（保存配置）与 IO（自动重发现）都会调，整段必须串行（审查 R-52）。
      */
     private fun ensurePipeline() {
+        synchronized(pipelineLock) { rebuildPipelineLocked() }
+    }
+
+    private fun rebuildPipelineLocked() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         // 不设默认地址：手机上的 127.0.0.1 是它自己，未配置时就让管道保持不可用（审查 R-42）。
         val endpoint = prefs.getString(KEY_ENDPOINT, "").orEmpty()
@@ -146,23 +149,23 @@ class SyncService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startForeground(SyncNotifications.NOTIFICATION_ID, SyncNotifications.build(this))
         ensurePipeline()
         if (!::transport.isInitialized || !::outbox.isInitialized) {
             Log.e(TAG, "pipeline unavailable; stop service instead of running empty")
-            publishState(STATE_STOPPED)
+            status.publishState(STATE_STOPPED)
             stopSelf()
             return START_NOT_STICKY
         }
         startSources()
         startDrainLoop()
         // 发布真实状态供界面读取，而不是「点过按钮」的局部布尔（审查 R-19）。
-        publishState(STATE_RUNNING)
+        status.publishState(STATE_RUNNING)
         return START_STICKY
     }
 
     override fun onDestroy() {
-        publishState(STATE_STOPPED)
+        status.publishState(STATE_STOPPED)
         drainJob?.cancel()
         sources.forEach { it.stop() }
         if (::transport.isInitialized) transport.close()
@@ -217,7 +220,7 @@ class SyncService : Service() {
                     Log.w(TAG, "drain failed (${t.name}): ${e.message}")
                 } finally {
                     releaseWakeLock()
-                    publishTransport(open)
+                    status.publishTransport(open)
                 }
 
                 if (open) {
@@ -243,35 +246,42 @@ class SyncService : Service() {
      * 限频 + 不持唤醒锁，桌面端没开时代价只是每两分钟几秒的 UDP 监听。
      */
     private suspend fun maybeRediscover(failures: Int) {
-        if (failures < REDISCOVER_AFTER_FAILURES) return
         // 只有局域网 ws:// 才配用信标自愈；wss:// / 云端地址不能被局域网信标覆盖。
-        if (activeEndpoint?.startsWith("ws://") != true) return
         val now = System.currentTimeMillis()
-        if (now - lastRediscoverAt < REDISCOVER_MIN_INTERVAL_MS) return
+        if (!RediscoveryPolicy.shouldRediscover(failures, lastRediscoverAt, activeEndpoint, now)) return
         lastRediscoverAt = now
 
         Log.i(TAG, "connection down ($failures rounds), auto rediscovering")
-        val found = BeaconDiscovery(totalTimeoutMs = REDISCOVER_TIMEOUT_MS).discover()
-        if (found == null) {
-            Log.i(TAG, "auto rediscovery: no beacon heard")
-        } else if (found != activeEndpoint) {
-            Log.i(TAG, "auto rediscovery: endpoint changed, rebuilding pipeline")
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_ENDPOINT, found)
-                .apply()
-            ensurePipeline()
+        // 必须带密钥握手：裸信标谁都能发，另一台密钥不同的桌面或伪造包会把手机引开。
+        val pairingKey = activePairingKey.orEmpty()
+        if (pairingKey.isBlank()) return
+        val found = BeaconDiscovery(totalTimeoutMs = RediscoveryPolicy.REDISCOVER_TIMEOUT_MS)
+            .discoverMatching(pairingKey, deviceId)
+        when (found) {
+            is DiscoveryResult.Found -> if (found.endpoint != activeEndpoint) {
+                Log.i(TAG, "auto rediscovery: endpoint changed, rebuilding pipeline")
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_ENDPOINT, found.endpoint)
+                    .apply()
+                ensurePipeline()
+            }
+            DiscoveryResult.NoDesktop -> Log.i(TAG, "auto rediscovery: no beacon heard")
+            // 密钥握手失败说明信标不可信，保持现有 endpoint 不动。
+            DiscoveryResult.KeyMismatch -> Log.w(TAG, "auto rediscovery: beacon rejected pairing key")
         }
     }
 
     private suspend fun drainOnce(t: Transport): Int {
         var delivered = 0
+        // 本轮 ACK 合并成一次落盘：逐条 ack 会让 N 条积压产生 N 次全量重写（审查 R-48）。
+        val acked = ArrayList<String>()
         val queue = outbox.pending()
         for (envelope in queue) {
             when (val result = t.send(envelope)) {
                 // 只有对端真正落地了才出队。其余情况一律留在队列里重试。
                 is SendResult.Acked -> {
-                    outbox.ack(envelope.id)
+                    acked += envelope.id
                     rejections.remove(envelope.id)
                     Log.i(TAG, "delivered seq=${envelope.seq} mode=${result.copiedMode}")
                     delivered++
@@ -298,60 +308,12 @@ class SyncService : Service() {
                 }
             }
         }
-        // 剩余未落地条数供界面显示；被永久拒绝的消息会一直留在这（审查 R-13）。
-        publishPending(queue.size - delivered)
-        if (delivered > 0) publishLastSynced(System.currentTimeMillis())
+        // 先冲出队再报数：断连 break 时已 ACK 的也必须出队，否则会被重发。
+        if (acked.isNotEmpty()) outbox.ackAll(acked)
+        // 出队后重新统计：用本轮快照减 delivered 会漏掉 drain 期间新入队的消息（审查 R-49）。
+        status.publishPending(outbox.pending().size)
+        if (delivered > 0) status.publishLastSynced(System.currentTimeMillis())
         return delivered
-    }
-
-    /** 通知渠道只在这里建一次；[buildNotification] 只负责拼装（见审查 R-35）。 */
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.channel_sync),
-                NotificationManager.IMPORTANCE_LOW,
-            ),
-        )
-    }
-
-    private fun buildNotification(): Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-        // 用自带单色图标：系统图标在部分 ROM 上会显示成空白方块（审查 R-24）。
-        .setSmallIcon(R.drawable.ic_notification)
-        .setContentTitle(getString(R.string.notif_title))
-        .setContentText(getString(R.string.notif_text))
-        .setOngoing(true)
-        .setPriority(NotificationCompat.PRIORITY_LOW)
-        .build()
-
-    /** 写入服务状态供界面读取（审查 R-19）；值没变不落盘，避免空闲期反复写闪存。 */
-    private fun publishState(state: String) {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getString(KEY_STATE, null) == state) return
-        prefs.edit().putString(KEY_STATE, state).apply()
-    }
-
-    /** 发布传输连通性，界面才能区分「服务在跑」与「真连上」。 */
-    private fun publishTransport(open: Boolean) {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_TRANSPORT_OPEN, false) == open) return
-        prefs.edit().putBoolean(KEY_TRANSPORT_OPEN, open).apply()
-    }
-
-    /** 待发送条数。长期不归零就是「有消息卡住了」的可见信号（审查 R-13）。 */
-    private fun publishPending(count: Int) {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getInt(KEY_PENDING, 0) == count) return
-        prefs.edit().putInt(KEY_PENDING, count).apply()
-    }
-
-    /** 发布最近一次成功送达时刻，给用户「真的同步过」的凭证。 */
-    private fun publishLastSynced(atMillis: Long) {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putLong(KEY_LAST_SYNCED, atMillis)
-            .apply()
     }
 
     /** 只在收发这一小段持锁且必须带超时：常驻无超时唤醒锁是耗电根因，超时仅为防卡死兜底。 */
@@ -392,23 +354,11 @@ class SyncService : Service() {
 
         const val KEY_LAST_SYNCED = "lastSyncedAt"
 
-        private const val CHANNEL_ID = "winping_sync"
-        private const val NOTIFICATION_ID = 1
-
         private const val INITIAL_BACKOFF_MS = 2_000L
         private const val MAX_BACKOFF_MS = 60_000L
 
         /** 唤醒锁超时兜底，卡死时自动放锁。 */
         private const val WAKE_LOCK_TIMEOUT_MS = 180_000L
-
-        /** 连续失败这么多轮才考虑自动重发现；单轮偶发断连不值得折腾。 */
-        private const val REDISCOVER_AFTER_FAILURES = 3
-
-        /** 自动重发现的限频：桌面端没开的夜里最多每两分钟听一次信标。 */
-        private const val REDISCOVER_MIN_INTERVAL_MS = 120_000L
-
-        /** 单次自动重发现的监听上限；信标 5s 一发，5s 听不到就收工。 */
-        private const val REDISCOVER_TIMEOUT_MS = 5_000L
 
         /** 连续被拒超过这个次数就在日志里点名，便于发现「一条毒消息」。 */
         private const val MAX_REJECT_ATTEMPTS = 3

@@ -117,7 +117,7 @@ class CompositeSinkTest {
     }
 }
 
-/** 幂等闸门测试（ARCHITECTURE §4.1，见审查 R-02）。 */
+/** 幂等闸门测试（ARCHITECTURE §3.1，见审查 R-02）。 */
 class DuplicateGuardSinkTest {
 
     private fun envelope(id: String) = Envelope(

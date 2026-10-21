@@ -1,58 +1,22 @@
 package io.winping.desktop
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
-import androidx.compose.ui.window.rememberDialogState
 import androidx.compose.ui.window.rememberWindowState
 import io.winping.core.ProtocolDefaults
 import io.winping.desktop.sink.ClipboardSink
 import io.winping.desktop.sink.HistorySink
 import io.winping.desktop.ui.App
-import io.winping.desktop.ui.AppText
 import io.winping.desktop.ui.Strings
-import io.winping.desktop.ui.SystemTheme
 import io.winping.desktop.ui.WinPingTheme
-import io.winping.desktop.ui.cjkSerifFamilyName
 import kotlinx.coroutines.delay
-import java.awt.Color
-import java.awt.Font
 import java.awt.SystemTray
-import java.awt.TrayIcon
-import java.awt.event.ItemEvent
-import java.awt.event.MouseAdapter
-import java.awt.event.MouseEvent
-import java.awt.image.BufferedImage
-import java.net.InetSocketAddress
-import java.net.ServerSocket
-import javax.swing.BorderFactory
-import javax.swing.JCheckBoxMenuItem
-import javax.swing.JMenuItem
-import javax.swing.JPopupMenu
-import javax.swing.JWindow
-import javax.swing.SwingUtilities
-import javax.swing.UIManager
-import javax.swing.border.EmptyBorder
 import kotlin.system.exitProcess
 
 /**
@@ -68,7 +32,10 @@ fun main(args: Array<String>) {
 
     val cfg = Config(
         listenHost = options[OPT_HOST] ?: Config.DEFAULT_HOST,
-        listenPort = options.int(OPT_PORT, ProtocolDefaults.PORT),
+        // 端口优先级：命令行 > 上次界面保存 > 协议默认。
+        listenPort = options[OPT_PORT]?.toIntOrNull()?.takeIf { it in 1..65535 }
+            ?: Config.loadPort()
+            ?: ProtocolDefaults.PORT,
         path = options[OPT_PATH] ?: ProtocolDefaults.PATH,
         pairingKey = pairingKey,
         // 统一用协议值（CODE / MESSAGE），命令行大小写不敏感。
@@ -143,6 +110,8 @@ fun main(args: Array<String>) {
                     instanceLock?.release()
                     return
                 }
+                // 启动期换的端口同样落盘，下次双击启动不再撞同一个占用端口。
+                Config.savePort(newPort)
                 activeCfg = activeCfg.copy(listenPort = newPort)
             }
         }
@@ -199,6 +168,15 @@ fun main(args: Array<String>) {
                             startedDaemon.refreshPairingKey()
                             state = startedDaemon.snapshot()
                         },
+                        onChangePort = { port ->
+                            val outcome = startedDaemon.changePort(port)
+                            state = startedDaemon.snapshot()
+                            (outcome as? StartOutcome.BindFailed)?.let { Strings.portChangeFailed(it.reason) }
+                        },
+                        onClearHistory = {
+                            startedDaemon.clearHistory()
+                            state = startedDaemon.snapshot()
+                        },
                         onRecopy = { startedDaemon.copyToClipboard(it) },
                     )
                 }
@@ -207,127 +185,6 @@ fun main(args: Array<String>) {
     }
 
     instanceLock?.release()
-}
-
-/**
- * 端口被占用时的交互式处理：让用户输入新端口，校验有效且未被占用后才返回；null 表示用户放弃。
- * 每次弹窗是一轮独立的 `application(exitProcessOnExit = false)` —— 默认值 true 会在窗口全关时
- * `exitProcess(0)`，那正是「点重启就闪退」的根因（Swing 对话框在 skiko 下黑屏，也不可用）。
- */
-private fun promptNewPort(failedAddress: String, reason: String): Int? {
-    val result = java.util.concurrent.atomic.AtomicReference<Int?>(null)
-    application(exitProcessOnExit = false) {
-        DialogWindow(
-            onCloseRequest = ::exitApplication,
-            title = Strings.PORT_DIALOG_TITLE,
-            state = rememberDialogState(size = DpSize(480.dp, 400.dp)),
-            resizable = false,
-        ) {
-            WinPingTheme {
-                var text by remember { mutableStateOf("") }
-                var error by remember { mutableStateOf<String?>(null) }
-
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    AppText(
-                        Strings.portOccupied(failedAddress, reason),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = {
-                            text = it
-                            error = null
-                        },
-                        label = { AppText(Strings.PORT_DIALOG_LABEL) },
-                        isError = error != null,
-                        supportingText = { error?.let { AppText(it) } },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    ) {
-                        TextButton(onClick = ::exitApplication) { AppText(Strings.PORT_DIALOG_ACTION_EXIT) }
-                        Button(onClick = {
-                            val port = text.trim().toIntOrNull()
-                            if (port == null || port !in 1..65535) {
-                                error = Strings.portInvalid(text)
-                                return@Button
-                            }
-                            // 与 BridgeServer 同条件的预检：这里 bind 不过，重启也必然失败。
-                            if (!isPortFree(port)) {
-                                error = Strings.PORT_STILL_OCCUPIED
-                                return@Button
-                            }
-                            result.set(port)
-                            exitApplication()
-                        }) { AppText(Strings.PORT_DIALOG_ACTION_USE) }
-                    }
-                }
-            }
-        }
-    }
-    return result.get()
-}
-
-/** 端口可用性预检：能用与 BridgeServer 相同方式绑定才算可用（Bound 态占用也会被拦下）。 */
-private fun isPortFree(port: Int): Boolean = try {
-    ServerSocket().use { it.bind(InetSocketAddress(port)) }
-    true
-} catch (_: Exception) {
-    false
-}
-
-/** 单实例获取结果：持有 / 已有实例 / 锁不可用。 */
-private sealed interface LockResult {
-    data class Held(val lock: InstanceLock) : LockResult
-    data object Duplicate : LockResult
-    data object Unavailable : LockResult
-}
-
-/**
- * 取单实例锁。锁文件不可用时**不挡启动**（fail-open）：端口绑定是第二道防线，
- * 沙箱可能拦 `~/.winping` 写入，不能因一个文件问题把用户关在门外。
- */
-private fun acquireLock(): LockResult = try {
-    InstanceLock.acquire(Config.defaultLockPath())
-        ?.let { LockResult.Held(it) }
-        ?: LockResult.Duplicate
-} catch (e: Exception) {
-    println("winping: 单实例锁不可用（${e.message}），继续启动（无单实例保护）")
-    LockResult.Unavailable
-}
-
-/** 用界面告知用户启动失败/重复启动：jpackage 的 Windows 启动器无控制台，stderr 无处显示。 */
-private fun showNotice(title: String, body: String) {
-    application {
-        DialogWindow(
-            onCloseRequest = ::exitApplication,
-            title = title,
-            state = rememberDialogState(size = DpSize(420.dp, 260.dp)),
-            resizable = false,
-        ) {
-            WinPingTheme {
-                Column(
-                    modifier = Modifier.padding(24.dp).width(360.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    AppText(title, style = MaterialTheme.typography.titleMedium)
-                    AppText(body, style = MaterialTheme.typography.bodyMedium)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(onClick = ::exitApplication) { AppText(Strings.ACTION_OK) }
-                    }
-                }
-            }
-        }
-    }
 }
 
 private fun listenAddress(cfg: Config): String = "${cfg.listenHost}:${cfg.listenPort}${cfg.path}"
@@ -375,225 +232,3 @@ private const val REFRESH_INTERVAL_MS = 2_000L
 
 private const val WINDOW_WIDTH = 520
 private const val WINDOW_HEIGHT = 780
-
-/**
- * 系统托盘：常驻入口 + 落地气泡。关窗隐藏后靠它回到主窗口 / 真正退出。
- *
- * 占用只有一枚托盘图标 —— 无常驻线程、无定时器；弹气泡只在落地那一刻。
- * 环境不支持托盘（远程桌面 / 精简系统）时静默降级，不影响收码主链路。
- */
-private class TrayNotifier(
-    private val log: (String) -> Unit,
-    private val isAutoStartEnabled: () -> Boolean,
-    private val onShowWindow: () -> Unit,
-    private val onToggleAutoStart: (Boolean) -> Unit,
-    private val onExit: () -> Unit,
-) {
-    private var icon: TrayIcon? = null
-    private var hideHintShown = false
-
-    fun notifyLanded(seq: Long) {
-        show(Strings.NOTIFY_LANDED_TITLE, Strings.notifyLanded(seq))
-    }
-
-    /** 首次关窗时提醒一句去向，免得用户以为程序退出了。 */
-    fun notifyHideHint() {
-        if (hideHintShown) return
-        hideHintShown = true
-        show(Strings.NOTIFY_HIDE_HINT_TITLE, Strings.NOTIFY_HIDE_HINT_BODY)
-    }
-
-    private fun show(title: String, text: String) {
-        runCatching {
-            val trayIcon = icon ?: createIcon() ?: return
-            trayIcon.displayMessage(title, text, TrayIcon.MessageType.INFO)
-        }.onFailure { log("ui/tray: ${it.message}") }
-    }
-
-    private fun createIcon(): TrayIcon? {
-        if (!SystemTray.isSupported()) return null
-        return runCatching {
-            if (SwingUtilities.isEventDispatchThread()) {
-                buildIcon()
-            } else {
-                var created: TrayIcon? = null
-                SwingUtilities.invokeAndWait { created = buildIcon() }
-                created
-            }
-        }.onFailure { log("ui/tray: ${it.message}") }.getOrNull()
-    }
-
-    /**
-     * 托盘菜单必须用 Swing，不能用 AWT 原生菜单：Windows 下原生菜单给中文渲染成方块
-     * （`MenuItem.setFont` 对原生菜单无效），Swing 显式指定中文字体才正常。
-     */
-    private fun buildIcon(): TrayIcon? = runCatching {
-        runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
-
-        val menuFont = cjkMenuFont()
-        val popup = JPopupMenu().apply {
-            // 托盘弹出的是顶层窗口，不用轻量 popup，避免被窗口裁剪。
-            isLightWeightPopupEnabled = false
-            isOpaque = true
-        }
-        // 弹窗锚点按需创建：一枚 1x1 窗口，只在右键时才出现并挪到鼠标处。
-        var invoker: JWindow? = null
-        val showItem = JMenuItem(Strings.TRAY_SHOW_WINDOW).apply {
-            font = menuFont
-            addActionListener { onShowWindow() }
-        }
-        val autoStartItem = JCheckBoxMenuItem(Strings.TRAY_AUTO_START).apply {
-            font = menuFont
-            state = isAutoStartEnabled()
-            addItemListener { event ->
-                onToggleAutoStart(event.stateChange == ItemEvent.SELECTED)
-            }
-        }
-        val exitItem = JMenuItem(Strings.TRAY_EXIT).apply {
-            font = menuFont
-            // 移除图标再退：托盘不支持时 onExit 里没有可移除的图标，先收干净。
-            addActionListener {
-                removeIcon()
-                onExit()
-            }
-        }
-        popup.add(showItem)
-        popup.add(autoStartItem)
-        popup.addSeparator()
-        popup.add(exitItem)
-        val styledItems = listOf(showItem, autoStartItem, exitItem)
-
-        TrayIcon(drawEnvelopeIcon(), "WinPing").also { trayIcon ->
-            trayIcon.isImageAutoSize = true
-            trayIcon.addMouseListener(object : MouseAdapter() {
-                override fun mouseReleased(e: MouseEvent) {
-                    if (!e.isPopupTrigger) return
-                    // 菜单是常驻对象，弹出前自查开关状态，否则勾选会停在创建那一刻。
-                    autoStartItem.state = isAutoStartEnabled()
-                    // 每次弹出都重新取系统深浅色：用户刚切过主题也能跟上。
-                    SystemTheme.refresh()
-                    applyMenuColors(popup, styledItems, SystemTheme.isDark)
-                    if (popup.isVisible) popup.isVisible = false
-                    // Swing 弹窗的 invoker 必须是「正在显示」的组件，TrayIcon 不是 Component；
-                    // 用 1x1 窗口当锚点，挪到鼠标处，弹窗就落在鼠标位置。
-                    val anchor = invoker ?: JWindow().also {
-                        it.setSize(1, 1)
-                        it.isVisible = true
-                        invoker = it
-                    }
-                    anchor.setLocation(e.x, e.y)
-                    popup.show(anchor, 0, 0)
-                }
-
-                // 左键单击 = 显示主窗口，与菜单首项一致。
-                override fun mouseClicked(e: MouseEvent) {
-                    if (SwingUtilities.isLeftMouseButton(e)) onShowWindow()
-                }
-            })
-            SystemTray.getSystemTray().add(trayIcon)
-            icon = trayIcon
-        }
-    }.onFailure { log("ui/tray: ${it.message}") }.getOrNull()
-
-    /** 菜单字体跟随界面字体的中文族（开源宋体），不用微软雅黑以免版权问题。 */
-    private fun cjkMenuFont(): Font = Font(cjkSerifFamilyName, Font.PLAIN, MENU_FONT_SIZE)
-
-    /**
-     * 托盘菜单配色：跟主界面同一套暖灰/青墨色，避免默认系统样式在暗色任务栏上突兀。
-     * 选中色走 UIManager（BasicMenuItemUI 在绘制时现取），其余直接落在组件上。
-     */
-    private fun applyMenuColors(popup: JPopupMenu, items: List<JMenuItem>, dark: Boolean) {
-        val bg = if (dark) Color(0xFF1E2120.toInt()) else Color(0xFFFFFFFF.toInt())
-        val fg = if (dark) Color(0xFFE1E3E1.toInt()) else Color(0xFF1B1C1B.toInt())
-        val border = if (dark) Color(0xFF3F4947.toInt()) else Color(0xFFC1C8C5.toInt())
-        val selectionBg = if (dark) Color(0xFF334B48.toInt()) else Color(0xFFD0E8E3.toInt())
-        val selectionFg = if (dark) Color(0xFFCEE9E3.toInt()) else Color(0xFF0A1F1D.toInt())
-
-        UIManager.put("MenuItem.selectionBackground", selectionBg)
-        UIManager.put("MenuItem.selectionForeground", selectionFg)
-        UIManager.put("CheckBoxMenuItem.selectionBackground", selectionBg)
-        UIManager.put("CheckBoxMenuItem.selectionForeground", selectionFg)
-
-        popup.background = bg
-        popup.border = BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(border),
-            EmptyBorder(MENU_PADDING, 0, MENU_PADDING, 0),
-        )
-        items.forEach { item ->
-            item.background = bg
-            item.foreground = fg
-            item.isOpaque = true
-            // 默认菜单项又高又空；收成 8×16 的内边距更像现代菜单。
-            item.border = EmptyBorder(MENU_ITEM_PADDING_Y, MENU_ITEM_PADDING_X, MENU_ITEM_PADDING_Y, MENU_ITEM_PADDING_X)
-        }
-    }
-
-    fun removeIcon() {
-        runCatching {
-            icon?.let { SystemTray.getSystemTray().remove(it) }
-            icon = null
-        }
-    }
-
-    /** 程序画一枚信封小图标，不引入图片资源。 */
-    private fun drawEnvelopeIcon(): BufferedImage {
-        val img = BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB)
-        val g = img.createGraphics()
-        g.color = Color(0x29, 0x62, 0xFF)
-        g.fillRoundRect(1, 3, 14, 10, 4, 4)
-        g.color = Color.WHITE
-        g.drawLine(2, 5, 8, 9)
-        g.drawLine(14, 5, 8, 9)
-        g.dispose()
-        return img
-    }
-
-    private companion object {
-        const val MENU_FONT_SIZE = 12
-        const val MENU_PADDING = 4
-        const val MENU_ITEM_PADDING_X = 16
-        const val MENU_ITEM_PADDING_Y = 8
-    }
-}
-
-/**
- * 开机自启动：写当前用户的注册表 Run 键（HKCU\...\Run），只影响本用户、不需要管理员。
- * 只对打包后的 WinPing.exe 有意义 —— `jpackage.app-path` 就是启动器路径。
- */
-private class AutoStart(private val log: (String) -> Unit) {
-
-    private val exePath: String? = System.getProperty("jpackage.app-path")
-
-    fun isEnabled(): Boolean = runCatching {
-        ProcessBuilder("reg", "query", KEY, "/v", ENTRY_NAME).start().waitFor() == 0
-    }.getOrDefault(false)
-
-    fun setEnabled(enabled: Boolean) {
-        val path = exePath
-        if (path == null) {
-            log("autostart: 开机自启只支持打包后的 WinPing.exe（jpackage.app-path 缺失）")
-            return
-        }
-        runCatching {
-            // /d 的值带引号落进 Run 键：路径含空格时才能原样启动。
-            val cmd = if (enabled) {
-                listOf("reg", "add", KEY, "/v", ENTRY_NAME, "/d", "\"$path\"", "/f")
-            } else {
-                listOf("reg", "delete", KEY, "/v", ENTRY_NAME, "/f")
-            }
-            val ok = ProcessBuilder(cmd).start().waitFor() == 0
-            log(
-                "autostart: " + when {
-                    !ok -> "reg 命令失败"
-                    enabled -> "已开启（$path）"
-                    else -> "已关闭"
-                },
-            )
-        }.onFailure { log("autostart: ${it.message}") }
-    }
-
-    private companion object {
-        const val KEY = """HKCU\Software\Microsoft\Windows\CurrentVersion\Run"""
-        const val ENTRY_NAME = "WinPing"
-    }
-}

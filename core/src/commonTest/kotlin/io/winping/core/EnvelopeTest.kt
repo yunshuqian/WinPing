@@ -46,9 +46,25 @@ class EnvelopeTest {
     }
 
     @Test
-    fun 版本必须匹配() {
-        assertEquals(1, Envelope.VERSION)
-        assertFailsWith<IllegalArgumentException> { envelope(v = 2) }
+    fun 发送版本为2且接收端兼容v1() {
+        // 加密改动后必须递增版本：旧桌面不认 v2 会整帧拒绝，手机留队重试而不是静默丢正文
+        assertEquals(2, Envelope.VERSION)
+        // 旧手机发来的 v1 明文仍要收得下（发版顺序：先桌面后手机）
+        envelope(v = 1)
+        assertFailsWith<IllegalArgumentException> { envelope(v = 3) }
+        assertFailsWith<IllegalArgumentException> { envelope(v = 0) }
+    }
+
+    @Test
+    fun 旧版明文本仍可解码() {
+        val legacy = """{"v":1,"id":"d-1","deviceId":"d","seq":1,"sentAt":1760000000000,""" +
+            """"from":"106","body":"验证码 111111","code":"111111","route":"lan"}"""
+
+        val decoded = Envelope.decode(legacy)
+
+        assertEquals(1, decoded.v)
+        assertEquals("111111", decoded.code)
+        assertNull(decoded.sealed)
     }
 
     @Test

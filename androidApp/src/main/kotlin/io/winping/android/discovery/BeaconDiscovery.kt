@@ -30,11 +30,6 @@ class BeaconDiscovery(
     private val totalTimeoutMs: Long = DEFAULT_TOTAL_TIMEOUT_MS,
 ) {
 
-    /** 返回信标给出的 endpoint（不校验密钥）；超时或没有可信信标时返回 null。 */
-    suspend fun discover(): String? = withContext(Dispatchers.IO) {
-        runCatching { listen(accept = null) }.getOrNull()
-    }
-
     /**
      * 只返回**能用 [pairingKey] 握手成功**的桌面端：发现不止一台时逐个试，
      * 全部被拒才算密钥错。密钥本身不广播，只能靠一次真实握手验证。
@@ -42,7 +37,7 @@ class BeaconDiscovery(
     suspend fun discoverMatching(pairingKey: String, deviceId: String): DiscoveryResult =
         withContext(Dispatchers.IO) {
             val probed = mutableSetOf<String>()
-            val matched = runCatching {
+            val matched = try {
                 listen { endpoint ->
                     // 同一台设备会反复广播，只试一次；已试过且没成就不再重复握手。
                     if (!probed.add(endpoint)) {
@@ -51,7 +46,12 @@ class BeaconDiscovery(
                         authenticates(endpoint, pairingKey, deviceId)
                     }
                 }
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                // 取消必须透传，否则界面关闭/服务销毁要拖到监听超时才结束。
+                throw e
+            } catch (_: Exception) {
+                null
+            }
 
             when {
                 matched != null -> DiscoveryResult.Found(matched)
@@ -75,8 +75,8 @@ class BeaconDiscovery(
         }
     }
 
-    /** 收信标：没有 [accept] 时收到第一个就返回；否则每个**新**地址交给它判定，命中即返回。 */
-    private suspend fun listen(accept: (suspend (String) -> Boolean)?): String? {
+    /** 收信标：每个**新**地址交给 [accept] 判定，命中即返回。 */
+    private suspend fun listen(accept: suspend (String) -> Boolean): String? {
         // 必须绑到信标端口：绑随机端口收不到发往 8871 的广播。
         DatagramSocket(null as SocketAddress?).use { socket ->
             socket.reuseAddress = true
@@ -96,7 +96,6 @@ class BeaconDiscovery(
                 }
 
                 val endpoint = endpointOf(packet) ?: continue
-                if (accept == null) return endpoint
 
                 // 握手探活要几秒，不能算进「听信标的窗口」，否则多台桌面时后几台会被提前截断。
                 val startedAt = System.currentTimeMillis()

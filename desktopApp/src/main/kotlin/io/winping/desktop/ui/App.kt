@@ -14,23 +14,31 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -41,12 +49,13 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 桌面端状态窗口的 UI 状态；窗口基本只读，配置走命令行/环境变量，唯一运行时可变项是配对密钥（[onRefreshKey]）。
- * UI 约定见 ARCHITECTURE.md §9：Material 3 组件拼装、图标取 Material Icons、文案统一走 [Strings]。
+ * 桌面端状态窗口的 UI 状态；配置大多走命令行/环境变量，运行时可改的有配对密钥与监听端口。
+ * UI 约定见 进度/规范与验收标准.md §4：Material 3 组件拼装、图标取 Material Icons、文案统一走 [Strings]。
  */
 data class UiState(
     val status: String,
     val listen: String,
+    val port: Int,
     val pairingKey: String,
     val entries: List<Envelope> = emptyList(),
 )
@@ -60,9 +69,13 @@ fun App(
     onToggleTrayResident: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onRefreshKey: () -> Unit,
+    onChangePort: (Int) -> String?,
+    onClearHistory: () -> Unit,
     onRecopy: (Envelope) -> Unit,
 ) {
     val timeFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+    var showPortDialog by remember { mutableStateOf(false) }
+    var showClearDialog by remember { mutableStateOf(false) }
     Scaffold { padding ->
         Column(
             modifier = Modifier
@@ -97,7 +110,19 @@ fun App(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ConfigRow(Icons.Outlined.Settings, Strings.LABEL_LISTEN, state.listen)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            ConfigRow(Icons.Outlined.Settings, Strings.LABEL_LISTEN, state.listen)
+                        }
+                        OutlinedButton(onClick = { showPortDialog = true }) {
+                            Icon(Icons.Outlined.Edit, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            AppText(Strings.ACTION_CHANGE_PORT)
+                        }
+                    }
                     HorizontalDivider()
                     // 刷新密钥与密钥同一行：密钥占满左侧，按钮贴右，少占一行高度。
                     Row(
@@ -162,10 +187,19 @@ fun App(
                     Spacer(Modifier.width(8.dp))
                     AppText(Strings.SECTION_RECENT, style = MaterialTheme.typography.titleSmall)
                 }
-                OutlinedButton(onClick = onRefresh) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    AppText(Strings.ACTION_REFRESH)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.entries.isNotEmpty()) {
+                        OutlinedButton(onClick = { showClearDialog = true }) {
+                            Icon(Icons.Outlined.Delete, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            AppText(Strings.ACTION_CLEAR_HISTORY)
+                        }
+                    }
+                    OutlinedButton(onClick = onRefresh) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        AppText(Strings.ACTION_REFRESH)
+                    }
                 }
             }
 
@@ -221,6 +255,68 @@ fun App(
                 }
             }
         }
+    }
+
+    if (showPortDialog) {
+        var portText by remember { mutableStateOf(state.port.toString()) }
+        var portError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showPortDialog = false },
+            title = { AppText(Strings.PORT_EDIT_TITLE) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppText(
+                        Strings.PORT_EDIT_HINT,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    OutlinedTextField(
+                        value = portText,
+                        onValueChange = {
+                            portText = it
+                            portError = null
+                        },
+                        label = { AppText(Strings.PORT_EDIT_LABEL) },
+                        isError = portError != null,
+                        supportingText = { portError?.let { AppText(it) } },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val port = portText.trim().toIntOrNull()
+                    if (port == null || port !in 1..65535) {
+                        portError = Strings.portInvalid(portText)
+                        return@TextButton
+                    }
+                    // 回调返回 null 表示换端口成功；非空是失败原因，留着对话框让用户换一个。
+                    portError = onChangePort(port)
+                    if (portError == null) showPortDialog = false
+                }) { AppText(Strings.ACTION_APPLY) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPortDialog = false }) { AppText(Strings.ACTION_CANCEL) }
+            },
+        )
+    }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { AppText(Strings.CLEAR_HISTORY_TITLE) },
+            text = { AppText(Strings.CLEAR_HISTORY_BODY) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onClearHistory()
+                    showClearDialog = false
+                }) { AppText(Strings.ACTION_CLEAR) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) { AppText(Strings.ACTION_CANCEL) }
+            },
+        )
     }
 }
 

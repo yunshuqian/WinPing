@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 出站适配器之一：局域网 WebSocket 客户端，负责建连鉴权、发信封、等 ACK。
- * 只搬运信封，不负责加密：加密封装由 core 的 `EncryptedTransport` 统一施加（见 ARCHITECTURE §4.1.1）。
+ * 只搬运信封，不负责加密：加密封装由 core 的 `EncryptedTransport` 统一施加（见 ARCHITECTURE §3.2）。
  */
 class WebSocketTransport(
     private val url: String,

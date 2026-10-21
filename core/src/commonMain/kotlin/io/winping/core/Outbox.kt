@@ -47,9 +47,9 @@ class Outbox(
         store.load().sortedBy { it.seq }
     }
 
-    /** 对端确认落地后移除。 */
-    suspend fun ack(id: String): Unit = mutex.withLock {
-        store.remove(id)
+    /** 对端确认落地后批量移除；一轮 drain 的 ACK 合并成一次重写。 */
+    suspend fun ackAll(ids: Collection<String>): Unit = mutex.withLock {
+        store.removeAll(ids)
     }
 
     /**

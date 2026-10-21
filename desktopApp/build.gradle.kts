@@ -9,7 +9,7 @@ plugins {
 dependencies {
     implementation(project(":core"))
 
-    // UI 一律用 Compose Desktop Material 3 + Material Icons，不手写样式（见 ARCHITECTURE.md §9）
+    // UI 一律用 Compose Desktop Material 3 + Material Icons，不手写样式（见 进度/规范与验收标准.md §4）
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
     // 刻意不用 materialIconsExtended：36 MB 图标全集，桌面端没有 R8 可裁，会整包顶体积。
@@ -53,8 +53,9 @@ compose.desktop {
         nativeDistributions {
             packageName = "WinPing"
             packageVersion = "0.1.0"
-            description = "手机验证码自动同步到电脑剪贴板（局域网直连，无云端）"
-            vendor = "WinPing"
+            // 文件属性只保留功能说明，不写公司名（vendor 留空）。
+            description = "验证码同步"
+            vendor = ""
             copyright = "© WinPing"
 
             // 只产免安装 app image（createDistributable），不出 msi/deb/dmg。
