@@ -151,4 +151,13 @@ class ScoringCodeExtractorTest {
         assertEquals("8899", extractor.extract("您的动态密码为8899，请勿泄露"))
         assertEquals("123456", extractor.extract("Your one-time password is 123456"))
     }
+
+    @Test
+    fun 三位码() {
+        assertEquals("123", extractor.extract("验证码：123"))
+        assertEquals("123", extractor.extract("Your code is 123"))
+        assertNull(extractor.extract("金额 100 元"))
+        assertNull(extractor.extract("流水号 123"))
+        assertNull(extractor.extract("客服电话 400-800-1234"))
+    }
 }

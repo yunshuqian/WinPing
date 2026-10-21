@@ -26,6 +26,12 @@ class ScoringCodeExtractor(
         for (match in candidates) {
             val token = match.value
             val kind = kindOf(token)
+            if (kind != Kind.DIGITS && token.length < 4) continue
+            if (kind == Kind.DIGITS && token.length == 3 &&
+                !isThreeDigitCandidate(match.range, contextRanges, noiseRanges)
+            ) {
+                continue
+            }
             if (kind == Kind.LETTERS && !isLetterCandidate(token, match.range, text, contextRanges)) continue
             if (kind == Kind.MIXED && !isMixedCandidate(token, match.range, text, contextRanges)) continue
 
@@ -114,6 +120,17 @@ class ScoringCodeExtractor(
             token.length >= 5 &&
             nearestDistanceAfter(range, contexts) <= MIXED_AFTER_WINDOW &&
             followedByCopula(range, text)
+    }
+
+    /** 3 位数字只在关键词前 4 字符内、且不在噪声词附近时才算候选；否则金额、电话、尾号会大量误报。 */
+    private fun isThreeDigitCandidate(
+        range: IntRange,
+        contexts: List<IntRange>,
+        noises: List<IntRange>,
+    ): Boolean {
+        val before = nearestDistanceBefore(range, contexts)
+        if (before > THREE_DIGIT_WINDOW) return false
+        return before <= nearestDistanceBefore(range, noises)
     }
 
     /** 纯字母码只在关键词附近认；大写靠位置，小写还要求关键词后紧跟分隔符。 */
@@ -223,6 +240,9 @@ class ScoringCodeExtractor(
         const val DEFAULT_THRESHOLD = 4.0
         const val NEARBY_WINDOW = 12
 
+        /** 3 位数字允许的左侧关键词距离；没有关键词一律不算。 */
+        const val THREE_DIGIT_WINDOW = 4
+
         /** 混合码允许的上下文距离：左侧更严（"code is X"），右侧只配合 `is/是` 句式。 */
         const val MIXED_BEFORE_WINDOW = 4
         const val MIXED_AFTER_WINDOW = 12
@@ -253,8 +273,8 @@ class ScoringCodeExtractor(
         const val COPULA_CHARS = "是:：为"
         const val DELIMITER_CHARS = ":：=＝"
 
-        /** 数字、字母、混合码统一成 token 后按类型分别打分。 */
-        val CANDIDATE = Regex("(?<![A-Za-z0-9])[A-Za-z0-9]{4,8}(?![A-Za-z0-9])")
+        /** 3-8 位数字、字母或混合 token；字母/混合码在代码里再卡到 4 位以上。 */
+        val CANDIDATE = Regex("(?<![A-Za-z0-9])[A-Za-z0-9]{3,8}(?![A-Za-z0-9])")
 
         /** 3-3 分组拼接；后缀不能再是「数字或分隔符+数字」，否则 400-800-1234 这类电话会被拼成 400800。 */
         val SEPARATED_TRIPLET = Regex("(?<!\\d)(\\d{3})[ \\-_－‑](\\d{3})(?![ \\-_－‑]?\\d)")
