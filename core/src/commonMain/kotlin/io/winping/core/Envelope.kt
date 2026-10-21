@@ -29,6 +29,8 @@ data class Envelope(
     val body: String,
     val code: String? = null,
     val route: String = ROUTE_LAN,
+    /** 端到端密文（base64），非空表示 body/code 已加密、两字段为占位空值；见 [Sealer]。 */
+    val sealed: String? = null,
 ) {
     init {
         require(v == VERSION) { "unsupported envelope version: $v" }

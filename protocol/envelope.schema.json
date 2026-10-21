@@ -10,7 +10,7 @@
     "v": {
       "type": "integer",
       "const": 1,
-      "description": "协议版本号。字段变更时递增，接收方必须拒绝未知主版本。"
+      "description": "协议版本号，接收方必须拒绝未知主版本。新增 sealed 字段时未递增，新旧端混用的兼容窗口见 ARCHITECTURE §4.1.1。"
     },
     "id": {
       "type": "string",
@@ -42,12 +42,17 @@
     "body": {
       "type": "string",
       "maxLength": 4096,
-      "description": "短信或通知的完整正文。长度上限是防滥用边界，防止信封被当成大块数据通道。"
+      "description": "短信或通知的完整正文；sealed 非空时为空串。长度上限是防滥用边界，防止信封被当成大块数据通道。"
     },
     "code": {
       "type": ["string", "null"],
-      "pattern": "^[0-9]{4,8}$",
-      "description": "提取出的验证码。未识别时为 null，落地方回退到复制整条正文。"
+      "pattern": "^[0-9A-Za-z]{3,8}$",
+      "description": "提取出的验证码，支持数字、字母与混合码；未识别时为 null，落地方不回退复制正文。"
+    },
+    "sealed": {
+      "type": ["string", "null"],
+      "maxLength": 16384,
+      "description": "端到端加密后的正文，格式为 Base64(nonce||ciphertext)。非空时 body 为空串、code 为 null，桌面端解封后才落地。"
     },
     "route": {
       "type": "string",
