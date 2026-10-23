@@ -185,11 +185,13 @@ class OutboxTest {
     }
 
     @Test
-    fun 识别不到验证码时code为null() = runTest {
-        val envelope = outbox().ingest(RawSms("106", "您的订单 2024031812345 已发货", 1_000L))
+    fun 不是验证码短信不入队也不占seq() = runTest {
+        val outbox = outbox()
 
-        assertNotNull(envelope)
-        assertNull(envelope.code)
+        assertNull(outbox.ingest(RawSms("106", "【汕尾市民政局】政府出资买保险，无需个人缴费，详情咨询村（居）委会。", 1_000L)))
+        assertTrue(store.items.isEmpty())
+
+        assertEquals(1L, outbox.ingest(RawSms("106", "验证码 111111", 2_000L))!!.seq)
     }
 
     @Test

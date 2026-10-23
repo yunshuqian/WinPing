@@ -77,6 +77,9 @@ class ScoringCodeExtractor(
             }
         }
 
+        if (best == null) return null
+        // 无任何验证码关键词时，只认「整条正文就是一个码」；长正文里的数字多是单号/CVE，不能当验证码收。
+        if (!hasContext && text.trim() != best) return null
         return if (bestScore >= threshold) best else null
     }
 

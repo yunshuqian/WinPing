@@ -19,9 +19,12 @@ class Outbox(
     private val mutex = Mutex()
     private var nextSeq: Long = UNINITIALIZED
 
-    /** 加工一条原始消息并入队；被判重时返回 null。 */
+    /** 加工一条原始消息并入队；被判重或不是验证码短信时返回 null。 */
     suspend fun ingest(raw: RawSms): Envelope? = mutex.withLock {
         if (dedup.contains(raw)) return@withLock null
+
+        // 只收验证码短信：提不出码的通知/营销直接丢弃，不占 seq、不落盘、不上桌面。
+        val code = extractor.extract(raw.body) ?: return@withLock null
 
         val seq = allocateSeq()
         val envelope = Envelope(
@@ -31,7 +34,7 @@ class Outbox(
             sentAt = if (raw.receivedAt > 0) raw.receivedAt else clock.now(),
             from = raw.from,
             body = raw.body,
-            code = extractor.extract(raw.body),
+            code = code,
             route = route,
         )
         // 顺序即正确性：先落盘、再推进 seq、最后记判重（R-01 / R-04）。

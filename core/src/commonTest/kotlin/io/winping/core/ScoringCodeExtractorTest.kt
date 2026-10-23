@@ -116,6 +116,17 @@ class ScoringCodeExtractorTest {
     }
 
     @Test
+    fun 通告里的编号不当验证码() {
+        // 阿里云安全通告：6 位 CVE 编号位置靠前，仅靠位数就能过阈值；无关键词时不得采纳。
+        assertNull(
+            extractor.extract(
+                "【阿里云】尊敬的用户：【安全风险通告】PHP 曝出远程代码执行漏洞" +
+                    "（CVE-2026-109618、CVE-2026-109619），请尽快自查并升级。",
+            ),
+        )
+    }
+
+    @Test
     fun 字母数字混合码() {
         assertEquals("K4X9T", extractor.extract("Your Steam Guard code is K4X9T"))
         assertEquals("A1B2C3", extractor.extract("Your code is A1B2C3"))
