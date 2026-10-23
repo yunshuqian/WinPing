@@ -148,11 +148,6 @@ fun App(
                                 Strings.LABEL_AUTO_START,
                                 style = MaterialTheme.typography.labelMedium,
                             )
-                            AppText(
-                                Strings.LABEL_AUTO_START_HINT,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
-                            )
                         }
                         Switch(checked = autoStartEnabled, onCheckedChange = onToggleAutoStart)
                     }
@@ -165,11 +160,6 @@ fun App(
                             AppText(
                                 Strings.LABEL_TRAY_RESIDENT,
                                 style = MaterialTheme.typography.labelMedium,
-                            )
-                            AppText(
-                                Strings.LABEL_TRAY_RESIDENT_HINT,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
                             )
                         }
                         Switch(checked = trayResident, onCheckedChange = onToggleTrayResident)
@@ -218,11 +208,6 @@ fun App(
                     )
                 }
             } else {
-                AppText(
-                    Strings.TIP_CLICK_TO_COPY,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.outline,
-                )
                 val listState = rememberLazyListState()
                 // 新条目插在索引 0，LazyColumn 会按 key 锚住原来的首项，导致新短信停在视口外。
                 LaunchedEffect(state.entries.firstOrNull()?.id) {

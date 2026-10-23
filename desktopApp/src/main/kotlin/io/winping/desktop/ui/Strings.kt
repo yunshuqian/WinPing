@@ -65,9 +65,6 @@ object Strings {
 
     fun historyItem(seq: Long, from: String): String = "#$seq  $from"
 
-    /** 历史条目可点击重新复制；不写提示用户发现不了这个操作。 */
-    const val TIP_CLICK_TO_COPY = "点击条目可重新复制到剪贴板"
-
     /** 托盘气泡。不带验证码原文，与日志同口径（敏感内容只留形态）。 */
     const val NOTIFY_LANDED_TITLE = "WinPing"
     fun notifyLanded(seq: Long): String = "验证码已复制到剪贴板（#$seq）"
@@ -80,7 +77,5 @@ object Strings {
     const val TRAY_AUTO_START = "开机自动启动"
     const val TRAY_EXIT = "退出"
     const val LABEL_AUTO_START = "开机自动启动"
-    const val LABEL_AUTO_START_HINT = "登录 Windows 后自动运行 WinPing（仅对当前用户）"
     const val LABEL_TRAY_RESIDENT = "关闭窗口时最小化到托盘"
-    const val LABEL_TRAY_RESIDENT_HINT = "开启：点 X 缩到托盘继续收码；关闭：点 X 直接退出程序"
 }

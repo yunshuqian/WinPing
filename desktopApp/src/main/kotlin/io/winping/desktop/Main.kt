@@ -1,5 +1,6 @@
 package io.winping.desktop
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -9,224 +10,133 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import io.winping.core.ProtocolDefaults
-import io.winping.desktop.sink.ClipboardSink
-import io.winping.desktop.sink.HistorySink
+import io.winping.desktop.ipc.Ipc
+import io.winping.desktop.ipc.IpcSnapshot
 import io.winping.desktop.ui.App
 import io.winping.desktop.ui.Strings
+import io.winping.desktop.ui.UiState
 import io.winping.desktop.ui.WinPingTheme
 import kotlinx.coroutines.delay
-import java.awt.SystemTray
+import java.awt.Frame
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import kotlin.system.exitProcess
 
 /**
- * WinPing 桌面端入口：无状态落地端（ADR-001），收信封 → 写剪贴板 + 历史 → 回 ACK。
- * 启动前置：先取单实例锁，再等监听就绪；任一失败都用窗口告知并退出，避免「窗口开着却永不监听」。
+ * 桌面 UI 入口（UI-only）：收码逻辑在 Go 守护进程，本进程只展示状态并下发操作。
+ * daemon 不可达时本进程没有存在意义，直接退出。
  */
-fun main(args: Array<String>) {
-    val options = parseArgs(args)
-
-    // 密钥优先级：命令行 > 环境变量 > 已落盘（没有就首次生成）。
-    // 显式给的也落盘，避免「-key 调试完、改双击就配不上手机」（进度 10-20 §九#6）。
-    val pairingKey = Config.resolvePairingKey(options[OPT_KEY] ?: System.getenv(ENV_KEY))
-
-    val cfg = Config(
-        listenHost = options[OPT_HOST] ?: Config.DEFAULT_HOST,
-        // 端口优先级：命令行 > 上次界面保存 > 协议默认。
-        listenPort = options[OPT_PORT]?.toIntOrNull()?.takeIf { it in 1..65535 }
-            ?: Config.loadPort()
-            ?: ProtocolDefaults.PORT,
-        path = options[OPT_PATH] ?: ProtocolDefaults.PATH,
-        pairingKey = pairingKey,
-        // 统一用协议值（CODE / MESSAGE），命令行大小写不敏感。
-        clipboardMode = resolveClipboardMode(options[OPT_CLIPBOARD]),
-        historyPath = options[OPT_HISTORY] ?: Config.defaultHistoryPath(),
-        historyLimit = options.int(OPT_HISTORY_LIMIT, HistorySink.DEFAULT_LIMIT),
-        enableBeacon = options[OPT_BEACON]?.toBoolean() ?: true,
-        beaconPort = options.int(OPT_BEACON_PORT, ProtocolDefaults.BEACON_PORT),
-    )
-
-    // 单实例锁必须先于端口绑定：拿不到锁说明已有实例在运行，直接退出。
-    val lockResult = acquireLock()
-    if (lockResult is LockResult.Duplicate) {
-        println("winping: 检测到已有实例在运行，本次启动退出")
-        showNotice(Strings.NOTICE_ALREADY_RUNNING_TITLE, Strings.NOTICE_ALREADY_RUNNING_BODY)
-        return
-    }
-    val instanceLock = (lockResult as? LockResult.Held)?.lock
-
-    // 绑定失败不直接退出：弹窗让用户输入可用新端口并用它重启；单实例锁全程持有到真正退出。
-    // 重试循环必须由 main 自己驱动：application{} 的事件循环在「窗口数为 0」时就会结束（Compose 1.7），
-    // 启动/换端口的空窗期会误触发退出；弹窗轮次用 exitProcessOnExit = false，关窗只结束那一轮循环、不杀进程。
-    // 落地事件打点 + 托盘提示：码一到就刷新界面、弹气泡，不等轮询。
-    val landedTick = mutableStateOf(0)
-    // 关窗隐藏到托盘后窗口只是不可见（不销毁），常驻靠的就是这面状态。
-    val windowVisible = mutableStateOf(true)
-    val autoStart = AutoStart { message -> println("winping: $message") }
-    val autoStartEnabled = mutableStateOf(autoStart.isEnabled())
-    val setAutoStart: (Boolean) -> Unit = { enabled ->
-        autoStart.setEnabled(enabled)
-        autoStartEnabled.value = autoStart.isEnabled()
-    }
-    // 托盘常驻偏好（落盘）：开 = 关窗隐藏到托盘；关 = 点 X 彻底退出，且不建托盘图标。
-    val trayResident = mutableStateOf(Config.loadTrayResident())
-    var exitTarget: DesktopApp? = null
-    val tray = TrayNotifier(
-        log = { message -> println("winping: $message") },
-        isAutoStartEnabled = { autoStartEnabled.value },
-        onShowWindow = { windowVisible.value = true },
-        onToggleAutoStart = setAutoStart,
-        onExit = {
-            exitTarget?.stop()
-            instanceLock?.release()
-            exitProcess(0)
-        },
-    )
-    val setTrayResident: (Boolean) -> Unit = { enabled ->
-        Config.saveTrayResident(enabled)
-        trayResident.value = enabled
-        // 关掉常驻就把图标一并摘了：设置说不要托盘，托盘里就不该有它。
-        if (!enabled) tray.removeIcon()
+fun main() {
+    // 首屏先确认 daemon 在，连不上说明未运行或已退出。
+    val first = Ipc.snapshot()
+    if (first == null) {
+        println("winping: 无法连接守护进程，本进程退出")
+        exitProcess(1)
     }
 
-    var activeCfg = cfg
-    var daemon: DesktopApp? = null
-    while (daemon == null) {
-        val candidate = DesktopApp(
-            cfg = activeCfg,
-            log = { message -> println("winping: $message") },
-            onLanded = { seq ->
-                landedTick.value++
-                // 常驻关 = 不要托盘图标，气泡自然也不弹（气泡要挂图标才显示）。
-                if (trayResident.value) tray.notifyLanded(seq)
-            },
-        )
-        when (val outcome = candidate.start()) {
-            is StartOutcome.Ready -> daemon = candidate
-            is StartOutcome.BindFailed -> {
-                candidate.stop()
-                val newPort = promptNewPort(listenAddress(activeCfg), outcome.reason)
-                if (newPort == null) {
-                    instanceLock?.release()
-                    return
-                }
-                // 启动期换的端口同样落盘，下次双击启动不再撞同一个占用端口。
-                Config.savePort(newPort)
-                activeCfg = activeCfg.copy(listenPort = newPort)
-            }
-        }
-    }
-    val startedDaemon = daemon
-    exitTarget = startedDaemon
+    val autoStart = mutableStateOf(first.autoStart)
+    val trayResident = mutableStateOf(first.trayResident)
 
     application {
-        var state by remember { mutableStateOf(startedDaemon.snapshot()) }
+        var state by remember { mutableStateOf(toUiState(first)) }
+        var dead by remember { mutableStateOf(false) }
 
-        // 落地立刻刷新；2s 轮询只兜底「运行时长」走时字段。窗口隐藏（托盘）时两者都停摆：
-        // snapshot 没有观察者、只是白分配，省下这笔 CPU 与 GC 抖动。
-        LaunchedEffect(landedTick.value) {
-            if (windowVisible.value) state = startedDaemon.snapshot()
+        // 2s 轮询兜底：验证码已由 daemon 直写剪贴板，UI 刷新延迟无碍。
+        var snapshot by remember { mutableStateOf(first) }
+        fun refresh() {
+            val next = Ipc.snapshot()
+            if (next == null) {
+                dead = true
+                return
+            }
+            snapshot = next
+            state = toUiState(next)
+            autoStart.value = next.autoStart
+            trayResident.value = next.trayResident
         }
-        LaunchedEffect(windowVisible.value) {
-            if (windowVisible.value) state = startedDaemon.snapshot()
-        }
+
         LaunchedEffect(Unit) {
-            while (true) {
-                if (windowVisible.value) state = startedDaemon.snapshot()
+            while (!dead) {
+                refresh()
                 delay(REFRESH_INTERVAL_MS)
             }
         }
 
+        if (dead) {
+            // daemon 已退出，UI 跟着关。
+            LaunchedEffect(Unit) {
+                delay(200)
+                exitApplication()
+            }
+        }
+
+        val windowState = rememberWindowState(width = WINDOW_WIDTH.dp, height = WINDOW_HEIGHT.dp)
+
         Window(
             onCloseRequest = {
-                if (trayResident.value && SystemTray.isSupported()) {
-                    // 常驻开：关窗 = 隐藏到托盘继续收码，真正退出走托盘菜单。
-                    windowVisible.value = false
-                    tray.notifyHideHint()
+                if (trayResident.value) {
+                    // 常驻开：daemon 继续收码，只关 UI。
+                    exitApplication()
                 } else {
-                    // 常驻关（或托盘不可用）：点 X = 彻底退出，别把没有出口的程序留给用户。
-                    startedDaemon.stop()
+                    // 常驻关：连 daemon 一起退出。
+                    Ipc.shutdown()
                     exitApplication()
                 }
             },
-            visible = windowVisible.value,
             title = "WinPing",
-            state = rememberWindowState(width = WINDOW_WIDTH.dp, height = WINDOW_HEIGHT.dp),
+            state = windowState,
         ) {
-            WinPingTheme {
-                // 托盘隐藏时把整棵场景移出组合，释放 Compose 场景图与 skiko 字体/文本缓存；
-                // 窗口本体仍驻留组合（Compose 1.7 窗口数为 0 才会退出事件循环，见前注）。
-                if (windowVisible.value) {
-                    App(
-                        state = state,
-                        autoStartEnabled = autoStartEnabled.value,
-                        onToggleAutoStart = setAutoStart,
-                        trayResident = trayResident.value,
-                        onToggleTrayResident = setTrayResident,
-                        onRefresh = { state = startedDaemon.snapshot() },
-                        onRefreshKey = {
-                            startedDaemon.refreshPairingKey()
-                            state = startedDaemon.snapshot()
-                        },
-                        onChangePort = { port ->
-                            val outcome = startedDaemon.changePort(port)
-                            state = startedDaemon.snapshot()
-                            (outcome as? StartOutcome.BindFailed)?.let { Strings.portChangeFailed(it.reason) }
-                        },
-                        onClearHistory = {
-                            startedDaemon.clearHistory()
-                            state = startedDaemon.snapshot()
-                        },
-                        onRecopy = { startedDaemon.copyToClipboard(it) },
-                    )
+            // 最小化即收进托盘：只退出 UI 进程，守护进程与托盘图标继续常驻。
+            DisposableEffect(Unit) {
+                val listener = object : WindowAdapter() {
+                    override fun windowStateChanged(e: WindowEvent) {
+                        if (e.newState and Frame.ICONIFIED != 0) exitProcess(0)
+                    }
                 }
+                window.addWindowStateListener(listener)
+                onDispose { window.removeWindowStateListener(listener) }
+            }
+
+            WinPingTheme {
+                App(
+                    state = state,
+                    autoStartEnabled = autoStart.value,
+                    onToggleAutoStart = { enabled ->
+                        Ipc.setAutoStart(enabled)
+                        autoStart.value = enabled
+                    },
+                    trayResident = trayResident.value,
+                    onToggleTrayResident = { enabled ->
+                        Ipc.setTrayResident(enabled)
+                        trayResident.value = enabled
+                    },
+                    onRefresh = { refresh() },
+                    onRefreshKey = {
+                        Ipc.refreshKey()?.let { refresh() }
+                    },
+                    onChangePort = { port ->
+                        val err = Ipc.changePort(port)
+                        if (err == null) refresh()
+                        err
+                    },
+                    onClearHistory = {
+                        Ipc.clearHistory()
+                        refresh()
+                    },
+                    onRecopy = { entry -> Ipc.recopy(entry.id) },
+                )
             }
         }
     }
-
-    instanceLock?.release()
 }
 
-private fun listenAddress(cfg: Config): String = "${cfg.listenHost}:${cfg.listenPort}${cfg.path}"
-
-private fun resolveClipboardMode(raw: String?): String = when (raw?.uppercase()) {
-    null, "", ClipboardSink.MODE_CODE -> ClipboardSink.MODE_CODE
-    ClipboardSink.MODE_MESSAGE -> ClipboardSink.MODE_MESSAGE
-    else -> throw IllegalArgumentException(
-        "unsupported clipboard mode: $raw (want ${ClipboardSink.MODE_CODE} or ${ClipboardSink.MODE_MESSAGE})",
-    )
-}
-
-/** 极简的 `-flag value` 解析，不为此引入命令行库。 */
-private fun parseArgs(args: Array<String>): Map<String, String> {
-    val result = mutableMapOf<String, String>()
-    var i = 0
-    while (i < args.size) {
-        val arg = args[i]
-        if (arg.startsWith("-")) {
-            val name = arg.trimStart('-')
-            val hasValue = i + 1 < args.size && !args[i + 1].startsWith("-")
-            result[name] = if (hasValue) args[++i] else "true"
-        }
-        i++
-    }
-    return result
-}
-
-private fun Map<String, String>.int(name: String, default: Int): Int = this[name]?.toIntOrNull() ?: default
-
-// ─── 命令行与环境变量的名字，只此一份 ─────────────────
-private const val OPT_HOST = "host"
-private const val OPT_PORT = "port"
-private const val OPT_PATH = "path"
-private const val OPT_KEY = "key"
-private const val OPT_CLIPBOARD = "clipboard"
-private const val OPT_HISTORY = "history"
-private const val OPT_HISTORY_LIMIT = "history-limit"
-private const val OPT_BEACON = "beacon"
-private const val OPT_BEACON_PORT = "beacon-port"
-
-private const val ENV_KEY = "WINPING_KEY"
+private fun toUiState(snap: IpcSnapshot): UiState = UiState(
+    status = Strings.running(snap.listen, snap.uptimeSeconds),
+    listen = snap.listen,
+    port = snap.port,
+    pairingKey = snap.pairingKey,
+    entries = snap.entries,
+)
 
 private const val REFRESH_INTERVAL_MS = 2_000L
 

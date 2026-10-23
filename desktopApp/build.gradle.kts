@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.compose)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 dependencies {
@@ -14,8 +15,8 @@ dependencies {
     implementation(compose.material3)
     // 刻意不用 materialIconsExtended：36 MB 图标全集，桌面端没有 R8 可裁，会整包顶体积。
 
-    // 桌面端唯一引入的非 UI 第三方库：WebSocket 服务端。不自己手写 RFC6455。
-    implementation(libs.java.websocket)
+    // UI-only 进程的职责是展示 + 下发操作，收码逻辑在 Go 守护进程；本机通信用本地 IPC。
+    implementation(libs.kotlinx.serialization.json)
 
     testImplementation(kotlin("test"))
 }
@@ -51,7 +52,7 @@ compose.desktop {
         )
 
         nativeDistributions {
-            packageName = "WinPing"
+            packageName = "WinPingUI"
             packageVersion = "0.1.0"
             // 文件属性只保留功能说明，不写公司名（vendor 留空）。
             description = "验证码同步"
