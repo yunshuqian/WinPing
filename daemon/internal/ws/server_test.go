@@ -1,0 +1,235 @@
+package ws
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"winping/daemon/internal/crypto"
+	"winping/daemon/internal/proto"
+	"winping/daemon/internal/sink"
+)
+
+const testKey = "test-pairing-key"
+
+// memSink 内存落地器：测试里抓取解封后的明文信封，不碰剪贴板/磁盘。
+type memSink struct {
+	mu        sync.Mutex
+	envelopes []*proto.Envelope
+}
+
+func (m *memSink) Name() string { return "mem" }
+
+func (m *memSink) Deliver(e *proto.Envelope) sink.LandResult {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// 拷贝一份：daemon 后续会复用同一指针。
+	cp := *e
+	m.envelopes = append(m.envelopes, &cp)
+	return sink.LandResult{Copied: true, Mode: "CODE"}
+}
+
+func (m *memSink) last() *proto.Envelope {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.envelopes) == 0 {
+		return nil
+	}
+	return m.envelopes[len(m.envelopes)-1]
+}
+
+func startTestServer(t *testing.T) (*Server, *memSink) {
+	t.Helper()
+	sealer, err := crypto.NewSealer(testKey)
+	if err != nil {
+		t.Fatalf("NewSealer: %v", err)
+	}
+	mem := &memSink{}
+	srv := NewServer("127.0.0.1", 0, proto.Path, testKey, sealer, mem, nil, nil)
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		srv.Stop(ctx)
+	})
+	return srv, mem
+}
+
+func dialTestConn(t *testing.T, addr string) *websocket.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws://"+addr+proto.Path, nil)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	return conn
+}
+
+func writeText(t *testing.T, conn *websocket.Conn, s string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := conn.Write(ctx, websocket.MessageText, []byte(s)); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+}
+
+func readText(t *testing.T, conn *websocket.Conn) []byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	typ, msg, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if typ != websocket.MessageText {
+		t.Fatalf("expected text frame, got %v", typ)
+	}
+	return msg
+}
+
+func readFrameType(t *testing.T, conn *websocket.Conn) map[string]any {
+	t.Helper()
+	raw := readText(t, conn)
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("decode frame %q: %v", raw, err)
+	}
+	return m
+}
+
+func sealedSmsFrame(t *testing.T, sealer *crypto.Sealer, id, code, body string) []byte {
+	t.Helper()
+	var codePtr *string
+	if code != "" {
+		codePtr = &code
+	}
+	sealed, err := sealer.Seal(codePtr, body)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	env := &proto.Envelope{
+		V:        proto.Version,
+		Id:       id,
+		DeviceId: "phone-1",
+		Seq:      1,
+		SentAt:   time.Now().UnixMilli(),
+		From:     "10086",
+		Body:     "",
+		Code:     nil,
+		Route:    proto.RouteLan,
+		Sealed:   &sealed,
+	}
+	envJSON, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal envelope: %v", err)
+	}
+	return []byte(fmt.Sprintf(`{"type":"sms","envelope":%s}`, envJSON))
+}
+
+func TestAuthenticateCorrectKey(t *testing.T) {
+	srv, _ := startTestServer(t)
+	conn := dialTestConn(t, srv.Addr().String())
+
+	writeText(t, conn, `{"type":"auth","key":"`+testKey+`","deviceId":"phone-1"}`)
+	f := readFrameType(t, conn)
+	if f["type"] != proto.TypeAuthOk {
+		t.Fatalf("expected auth_ok, got %v", f)
+	}
+	if _, ok := f["session"].(string); !ok || f["session"] == "" {
+		t.Fatalf("auth_ok missing session, got %v", f)
+	}
+	if !srv.HasAuthedPeer() {
+		t.Fatal("expected HasAuthedPeer true after auth")
+	}
+}
+
+func TestAuthenticateWrongKey(t *testing.T) {
+	srv, _ := startTestServer(t)
+	conn := dialTestConn(t, srv.Addr().String())
+
+	writeText(t, conn, `{"type":"auth","key":"wrong-key","deviceId":"phone-1"}`)
+	f := readFrameType(t, conn)
+	if f["type"] != proto.TypeAuthErr {
+		t.Fatalf("expected auth_err, got %v", f)
+	}
+	if srv.HasAuthedPeer() {
+		t.Fatal("expected no authed peer after rejected auth")
+	}
+}
+
+func TestSmsWithoutCodeIsDropped(t *testing.T) {
+	srv, mem := startTestServer(t)
+	conn := dialTestConn(t, srv.Addr().String())
+
+	writeText(t, conn, `{"type":"auth","key":"`+testKey+`","deviceId":"phone-1"}`)
+	if f := readFrameType(t, conn); f["type"] != proto.TypeAuthOk {
+		t.Fatalf("expected auth_ok, got %v", f)
+	}
+
+	sealer, err := crypto.NewSealer(testKey)
+	if err != nil {
+		t.Fatalf("NewSealer: %v", err)
+	}
+	// 无码短信（通知/营销）：不落地，但必须回 ACK，否则旧手机重试堵住队列。
+	writeText(t, conn, string(sealedSmsFrame(t, sealer, "msg-2", "", "【某局】政府出资买保险，详情咨询村（居）委会。")))
+	f := readFrameType(t, conn)
+	if f["type"] != proto.TypeAck {
+		t.Fatalf("expected ack, got %v", f)
+	}
+	if f["stored"] != true {
+		t.Fatalf("expected stored=true so phone dequeues, got %v", f)
+	}
+	if got := mem.last(); got != nil {
+		t.Fatalf("non-code sms should not reach sink, got %+v", got)
+	}
+}
+
+func TestSmsSealedRoundTrip(t *testing.T) {
+	srv, mem := startTestServer(t)
+	conn := dialTestConn(t, srv.Addr().String())
+
+	writeText(t, conn, `{"type":"auth","key":"`+testKey+`","deviceId":"phone-1"}`)
+	if f := readFrameType(t, conn); f["type"] != proto.TypeAuthOk {
+		t.Fatalf("expected auth_ok, got %v", f)
+	}
+
+	sealer, err := crypto.NewSealer(testKey)
+	if err != nil {
+		t.Fatalf("NewSealer: %v", err)
+	}
+	writeText(t, conn, string(sealedSmsFrame(t, sealer, "msg-1", "123456", "your code")))
+	f := readFrameType(t, conn)
+	if f["type"] != proto.TypeAck {
+		t.Fatalf("expected ack, got %v", f)
+	}
+	if f["stored"] != true {
+		t.Fatalf("expected stored=true, got %v", f)
+	}
+	if f["id"] != "msg-1" {
+		t.Fatalf("expected id=msg-1, got %v", f)
+	}
+
+	got := mem.last()
+	if got == nil {
+		t.Fatal("sink received nothing")
+	}
+	if got.Code == nil || *got.Code != "123456" {
+		t.Fatalf("expected code 123456, got %v", got.Code)
+	}
+	if got.Body != "your code" {
+		t.Fatalf("expected body 'your code', got %q", got.Body)
+	}
+	if got.Sealed != nil {
+		t.Fatalf("expected decrypted envelope to clear sealed, got %v", *got.Sealed)
+	}
+}
