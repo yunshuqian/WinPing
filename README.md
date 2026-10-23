@@ -1,4 +1,5 @@
 # WinPing
+这是一个AI编写的端对端接局域网验证码接收系统，桌面端会将接收到的验证码复制到剪贴板
 
 手机收到验证码，电脑剪贴板直接可用。局域网直连，**没有云端、没有账号**，短信内容端到端加密。
 
@@ -10,12 +11,12 @@
 
 | 能力 | 说明 |
 |---|---|
-| 验证码提取 | 手机端完成提取；短信里没有验证码时不复制（剪贴板保持原样），历史照常记录 |
+| 验证码提取 | 手机端完成提取；不是验证码的短信直接忽略，不复制、不记录、不上桌面 |
 | 可靠投递 | 消息先落盘再发送，桌面端确认落地后才出队；断网/桌面离线期间不丢码，连上自动补发 |
 | 三路采集 | 短信广播、收件箱监听、通知监听；后两条用于不派发标准广播或只写私有库的 ROM（如 Flyme） |
 | 历史记录 | 桌面端保留最近 300 条，点击任一历史条目可重新复制 |
 | 自动发现 | 手机端「自动发现桌面端」，只接受**用配对密钥握手成功**的桌面，避免被伪造信标引开。需先填密钥 |
-| 桌面体验 | 托盘常驻、开机自启、暗色模式、单实例保护（重复启动会提示并退出）；界面可改监听端口、清空历史 |
+| 桌面体验 | 托盘常驻、开机自启、暗色模式、单实例保护（重复启动会把窗口叫出来）；最小化/关窗即收进托盘 |
 | 手机体验 | 前台服务常驻通知；可「隐藏后台卡片」，只影响最近任务显示，不影响同步 |
 
 ## 安装
@@ -27,7 +28,10 @@
 | 安卓 | `output/android/WinPing-0.1.0.apk` | 拷到手机安装，或 `adb install -r WinPing-0.1.0.apk` |
 | 桌面 | `output/windows/WinPing/WinPing.exe` | 免安装，整个 `WinPing` 目录一起拷走，双击 `WinPing.exe` |
 
-桌面端是 jpackage app image，整个目录约 129MB，已内含 jlink 裁剪过的 JVM，不需要另装 Java。
+桌面端是**双进程**：`WinPing.exe` 是 Go 编写的常驻守护进程（托盘、收码、剪贴板、历史记录、
+端口监听、单实例保护），`WinPingUI.exe` 是 Compose 界面进程，由守护进程启动时一并拉起。
+整个目录约 136MB（守护进程单文件 7.4MB + 界面 app image 约 128MB）；守护进程是原生二进制、
+不挂 JVM，托盘态仅驻留约 20MB。界面进程已内含 jlink 裁剪过的 JVM，不需要另装 Java。
 
 ## 首次配对
 
@@ -47,8 +51,10 @@
 
 ## 日常使用
 
-- 关窗口默认缩到托盘继续收码，可在界面关掉「关闭窗口时最小化到托盘」；托盘右键可显示主窗口、
-  切换开机自启或退出。
+- 最小化或关闭窗口都会收进托盘：界面进程退出，守护进程与托盘图标继续收码；托盘左键/右键
+  「显示窗口」或再次双击 `WinPing.exe` 重新打开。界面里可关掉「关闭窗口时最小化到托盘」，
+  那样关窗会连守护进程一起退出。
+- 托盘右键菜单还可切换开机自启或退出。
 - 监听端口可随时在窗口点「修改端口」更换，立即生效并记住；换完手机端「桌面端地址」也要同步改
   （或重新点一次自动发现）。启动时端口被占用同样会弹窗要求换端口。
 - 历史区点「清空历史」并确认后，桌面端保存的验证码记录会被删除，不可撤销。
@@ -61,7 +67,7 @@
 | 桌面历史 | `%USERPROFILE%\.winping\history.jsonl`（最近 300 条） |
 | 配对密钥 | `%USERPROFILE%\.winping\pairing-key.txt` |
 | 监听端口 | `%USERPROFILE%\.winping\port.txt`（界面改过的端口，下次启动沿用） |
-| 托盘偏好 / 单实例锁 | `%USERPROFILE%\.winping\tray-resident.txt`、`instance.lock` |
+| 托盘偏好 | `%USERPROFILE%\.winping\tray-resident.txt`（单实例锁用系统命名互斥量，不落文件） |
 | 手机待发队列 | 应用私有目录 `outbox.jsonl` / `outbox.seq` |
 
 - 全程不经过任何服务器，配对密钥本身不上网；短信正文与验证码加密后传输（AES-256-GCM，
@@ -80,23 +86,30 @@
 
 ## 从源码构建
 
-需要 JDK 21 与 Android SDK（compileSdk 36）。
+需要 JDK 21、Android SDK（compileSdk 36）与 Go 1.27+。
 
 ```powershell
 # 安卓 APK（签名读仓库根 keystore.properties，本地自建；缺失则不签名，仍可出包）
 .\gradlew.bat :androidApp:assembleRelease
 
-# 桌面免安装 app image
+# 桌面守护进程（Go，原生二进制；-H=windowsgui 去掉控制台窗口，-s -w 去掉符号与调试信息）
+go build -ldflags "-H=windowsgui -s -w" -o output\windows\WinPing\WinPing.exe .\daemon\cmd\winping-daemon
+
+# 桌面界面 app image（Compose）
 .\gradlew.bat :desktopApp:createDistributable
 ```
 
-产物分别落在 `androidApp/build/outputs/apk/release/` 与
-`desktopApp/build/compose/binaries/main/app/WinPing/`，交付时拷到 `output/`。
+安卓产物落在 `androidApp/build/outputs/apk/release/`；桌面界面产物落在
+`desktopApp/build/compose/binaries/main/app/WinPingUI/`。桌面交付目录 `output/windows/WinPing/`
+需同时含守护进程 `WinPing.exe` 与界面 `WinPingUI.exe`（及其 `app/`、`runtime/`）——守护进程靠
+**同目录相邻的 `WinPingUI.exe`** 拉起界面，二者缺一不可。
 
 质量检查（CI 跑同一套，见 [ci.yml](.github/workflows/ci.yml)）：
 
 ```powershell
 .\gradlew.bat ktlintCheck :core:jvmTest :desktopApp:test :androidApp:testDebugUnitTest
+# Go 守护进程侧测试与静态检查
+cd daemon; go test ./...; go vet -unsafeptr=false ./...; cd ..
 ```
 
 ### 桌面端可选启动参数

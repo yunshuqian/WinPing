@@ -33,15 +33,23 @@ WinPing/
 │   ├── ui/        ConfigScreen
 │   └── 组装根     SyncService（状态、通知、重发现分别见
 │                  SyncStatusPublisher / SyncNotifications / RediscoveryPolicy）
-├── desktopApp/    JVM 桌面应用（Compose Desktop Material 3）
-│   ├── transport/ BridgeServer
-│   ├── sink/      ClipboardSink  HistorySink  CompositeSink  DuplicateGuardSink
-│   ├── discovery/ UdpBeacon
+├── daemon/        Go 桌面守护进程（常驻托盘，原生二进制、无 JVM）
+│   ├── internal/ws/         WS 服务端：收帧 → 解封 → 落地 → 回 ACK
+│   ├── internal/crypto/     端到端加密（与 JVM AesGcmSealer 逐字节对齐）
+│   ├── internal/sink/       剪贴板 / 历史 / 去重落地的 Go 实现
+│   ├── internal/app/        单实例 / 信标 / 托盘 / 自启 / 端口切换 / 组装根
+│   └── internal/ipc/        本机 IPC 服务端（UI 进程经它回调 daemon）
+├── desktopApp/    Compose Desktop UI-only 进程（Material 3）
 │   ├── ui/        App  Strings  Theme
-│   └── 组装根     DesktopApp  Main  SingleInstance  TrayNotifier  AutoStart
+│   ├── ipc/       IpcClient（连 daemon 的短连接客户端）
+│   └── Main.kt    入口：只展示状态 + 下发操作，不碰剪贴板/历史/密钥
 ├── protocol/      envelope.schema.json —— 跨语言 wire 契约
 └── README.md      「怎么用」；ARCHITECTURE.md（本文）「为什么这样设计」
 ```
+
+桌面端是**双进程**（ADR-005）：Go 守护进程（daemon）常驻托盘承担全部收码/落地职责，
+Compose 界面（desktopApp）只在需要看历史、改配置时被拉起，经本机 IPC 拿到快照并回发操作。
+二者运行在同一交付目录，守护进程启动即一并拉起 UI。
 
 **`core` 是 `commonMain`，两端共用同一份实现。** 这是选 Kotlin Multiplatform 的全部理由：业务规则
 （提取、判重、编号、队列语义、JSONL 持久化）只有一份，不存在"两端各写一份然后漂移"的问题。
@@ -63,14 +71,15 @@ WinPing/
 └───────────────────────────┬─────────────────────────────┘
                             │ Envelope
 ┌───────────────────────────▼─────────────────────────────┐
-│ 出站适配器     androidApp/transport   desktopApp/sink     │
+│ 出站适配器     androidApp/transport   daemon/internal/    │
 │   WebSocketTransport   CloudTransport(预留)              │
-│   BridgeServer   ClipboardSink   HistorySink             │
+│   ws 服务端   ClipboardSink   HistorySink（Go 实现）      │
 └─────────────────────────────────────────────────────────┘
 ```
 
-组装根只有两个：`SyncService`（手机）与 `DesktopApp`（桌面）。界面、通知、托盘、单实例锁、
-端点校验、重发现策略都是组装根旁边的可替换零件，不反过来依赖核心。
+组装根只有两个：`SyncService`（手机）与 Go 守护进程（桌面，`daemon/internal/app/daemon.go`）。
+界面、通知、托盘、单实例锁、端点校验、重发现策略都是组装根旁边的可替换零件，不反过来依赖核心。
+桌面 Compose 进程不算组装根——它是纯展示壳，所有副作用都经本机 IPC 回发守护进程。
 
 ### 2.3 源集
 
@@ -121,17 +130,19 @@ WinPing/
 
 ### 3.2 端到端加密
 
-- 端口：`core/commonMain/.../Sealer.kt`；实现：`core/jvmCommonMain/.../AesGcmSealer.kt`。
+- 端口：`core/commonMain/.../Sealer.kt`；实现有两份——JVM 的 `core/jvmCommonMain/.../AesGcmSealer.kt`
+  与 Go 的 `daemon/internal/crypto/sealer.go`。二者共用同一套参数（salt/info/nonce 长度/tag 位数/Base64），
+  加密产物逐字节互通；Go 侧用 RFC 5869 官方向量 + 与 JVM 同构的 `SealedContent` 形状钉死对齐。
 - 算法：配对密钥经 HKDF-SHA256 派生 256-bit 密钥；AES-256-GCM，12 字节随机 nonce，
   wire 格式为 `Base64(nonce || ciphertext)`。
 - 统一入口（所有环境）：手机端任何 `Transport` 都会被
   `core/commonMain/.../EncryptedTransport.kt` 包裹，`send()` 一律 `seal()` 后再交给具体适配器。
   `WebSocketTransport` 与未来的 `CloudTransport` 都不持有 `Sealer`，只搬运密文；
   新增传输只要实现 `Transport`，加密自动生效，不需要在适配器里再写一遍。
-- 调用点：手机 `EncryptedTransport.send()` 封装；桌面 `BridgeServer.handleSms()` 解封。
+- 调用点：手机 `EncryptedTransport.send()` 封装；桌面守护进程 `daemon/internal/ws` 的 `unseal()` 解封。
   `Sink` 与历史文件只看到明文，密文不落盘。
 - 云端预留：中转服务只存储/转发 `(deviceId, seq, sealed)`，不接触配对密钥；
-  桌面端的云端订阅实现与 `BridgeServer` 一样，用注入的 `Sealer.open()` 解封即可。
+  桌面端的云端订阅实现与 `ws` 服务端一样，用注入的 `Sealer.Open()` 解封即可。
 - 密钥一致性：两端用同一配对密钥构造，密钥本身不上网；解不开说明密钥不匹配或密文被篡改，
   桌面回 `stored=false`，手机留在队列重试。
 - **兼容窗口**：`Envelope.VERSION = 2`，接收端认可 `{1, 2}`。v2 起正文可能只存在于 `sealed`，
@@ -192,7 +203,8 @@ keepalive 承担。
 ### ADR-003 不引入第三方框架与中间件
 
 - **决策**：核心只用 kotlinx-coroutines + kotlinx-serialization；Android 端加 OkHttp；
-  桌面端加一个 WebSocket 库。UI 用 Compose Material 3。不引入 Spring / Kafka / Redis / 跨端框架。
+  Go 守护进程加一个 WebSocket 库（`coder/websocket`）与 `x/sys/windows`（托盘/剪贴板 Win32 直调）。
+  UI 用 Compose Material 3。不引入 Spring / Kafka / Redis / 跨端框架。
 - **取舍**：没有分布式能力，无法秒级扩展到百万设备。但当前是个人工具，**架构复杂度必须匹配业务规模**。
 - **后果**：真要上量时，是加一个 `CloudTransport` 适配器 + 一个中转服务，而不是重写。
   Compose 与 WebSocket 库不算「中间件」。
@@ -200,11 +212,25 @@ keepalive 承担。
 ### ADR-004 用 Kotlin Multiplatform，而不是双端各自实现
 
 - **决策**：`core` 放进 `commonMain`，Android 与桌面共用同一份领域代码。
-- **取舍**：比"Android 用 Kotlin、桌面用 Go"多一套 KMP Gradle 配置；桌面端要带 JVM 运行时
-  （`jpackage` app-image 实测约 129MB = 运行时 74MB + 应用 54MB），不再是单个静态二进制。
+- **取舍**：比"Android 用 Kotlin、桌面用 Go"多一套 KMP Gradle 配置；桌面界面进程要带 JVM 运行时
+  （jlink app-image 约 128MB），但常驻的守护进程是 Go 静态二进制（约 7.4MB），托盘态不再被 JVM 撑大。
 - **后果**：协议、提取规则、队列语义、持久化语义**只有一份**，端口抽象的收益真正落地。
-  新增平台（iOS / CLI）只需补适配器，`core` 原样复用。如果哪天体积成为硬指标，`core` 的接口
-  边界还在，把桌面端换回 Go 只动适配器层。
+  新增平台（iOS / CLI）只需补适配器，`core` 原样复用。桌面常驻侧按 ADR-005 换成了 Go 守护进程，
+  但 `core` 的接口边界不变；Go 侧 `internal/` 只重写了收码/落地胶水，业务规则仍归 `core`（手机端）。
+
+### ADR-005 桌面端双进程：Go 守护进程常驻 + Compose UI 按需启动
+
+- **决策**：桌面收码/落地职责全部下沉到 Go 编写的原生守护进程（托盘、WS 服务端、信标、剪贴板、
+  历史、单实例、自启、端口切换、本机 IPC 服务端）；Compose 界面（`WinPingUI.exe`）只在需要时被
+  拉起，经本机 TCP 短连接 IPC（随机端口 + 随机 token，落盘 `ipc.txt`）拿快照、回发操作。
+  守护进程启动即拉起一次 UI，保留「双击 → 见窗」的体验。
+- **取舍**：多一个进程、多一套 IPC 协议要维护；单实例锁从进程锁收敛为「守护进程锁」（UI 不再各自抢锁）。
+  但换来常驻内存从 JVM 的百 MB 级降到原生二进制的约 20MB，且平台差异（托盘/剪贴板用 Win32 直调）
+  不再拖累 UI 进程。
+- **后果**：UI 进程变纯展示壳，`desktopApp` 删除了 `transport/`、`sink/`、`discovery/`、
+  `SingleInstance`、`TrayNotifier`、`AutoStart`（逻辑迁入 daemon）；`daemon/internal/crypto` 与
+  `daemon/internal/proto` 必须与 `core` 的加密与协议**逐字节对齐**，对齐由 Go 侧单测
+  （RFC 5869 官方向量 + 封解往返 + WS 集成测）锁定。
 
 ## 5. 扩展点与改动范围
 
@@ -213,7 +239,7 @@ keepalive 承担。
 | 接入云端服务器 | 新增 `CloudTransport` + 云端中转服务 | 否（加密由 `EncryptedTransport` 自动覆盖） |
 | 新增短信来源（RCS、应用号、通知） | 新增一个 `SmsSource` 实现 | 否 |
 | 存储升级（JSONL → SQLite） | 替换 `JsonlOutboxStore` / `TextFile` 实现 | 否 |
-| 桌面端形态（窗口 → 托盘 → CLI） | 替换 `desktopApp/ui` | 否 |
+| 桌面端形态（窗口 → 托盘 → CLI） | 改 `desktopApp/ui`（界面）+ `daemon/internal/app`（托盘/进程形态） | 否 |
 | 新增平台（iOS / 浏览器扩展） | 补适配器，`core` 直接复用 | 否 |
 | 协议升级 | `Envelope.v` 递增，适配器内协商 | 否（仅 `Envelope`） |
 | 双通道路由（LAN 优先，失败回落云） | 核心里的一个选择策略 | 是，但只此一处 |
