@@ -14,7 +14,7 @@ internal object TransportFactory {
 
             else -> return null
         }
-        // 加密守在端口边界：局域网与未来的云端共用这一层（ARCHITECTURE §3.2）。
+        // 加密守在端口边界：局域网与未来的云端共用这一层（README「架构设计」§3.2）。
         return EncryptedTransport(base, AesGcmSealer(pairingKey))
     }
 }

@@ -15,7 +15,7 @@ internal val WIRE_JSON = Json {
 }
 
 /**
- * 端到端消息信封 —— 手机与桌面之间唯一的业务数据结构（设计要点见 ARCHITECTURE.md）。
+ * 端到端消息信封 —— 手机与桌面之间唯一的业务数据结构（设计要点见 README「架构设计」）。
  * [id] 全局唯一做幂等去重；[seq] 单调递增供缺口检测；[code] 由手机端提取固化（ADR-001）。
  */
 @Serializable
