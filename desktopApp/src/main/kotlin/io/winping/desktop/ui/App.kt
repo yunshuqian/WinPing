@@ -49,13 +49,14 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 桌面端状态窗口的 UI 状态；配置大多走命令行/环境变量，运行时可改的有配对密钥与监听端口。
- * UI 约定见 进度/规范与验收标准.md §4：Material 3 组件拼装、图标取 Material Icons、文案统一走 [Strings]。
+ * 桌面端状态窗口的 UI 状态；配置大多走命令行/环境变量，运行时可改的仅配对密钥、监听端口与最大连接数。
+ * UI 约定见 进度/规范与验收标准.md §4：Material 3 组件、Material Icons、文案统一走 [Strings]。
  */
 data class UiState(
     val status: String,
     val listen: String,
     val port: Int,
+    val maxConnections: Int,
     val pairingKey: String,
     val entries: List<Envelope> = emptyList(),
 )
@@ -70,11 +71,13 @@ fun App(
     onRefresh: () -> Unit,
     onRefreshKey: () -> Unit,
     onChangePort: (Int) -> String?,
+    onChangeMaxConnections: (Int) -> String?,
     onClearHistory: () -> Unit,
     onRecopy: (Envelope) -> Unit,
 ) {
     val timeFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
     var showPortDialog by remember { mutableStateOf(false) }
+    var showMaxConnDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
     Scaffold { padding ->
         Column(
@@ -124,7 +127,7 @@ fun App(
                         }
                     }
                     HorizontalDivider()
-                    // 刷新密钥与密钥同一行：密钥占满左侧，按钮贴右，少占一行高度。
+                    // 密钥行右侧放刷新按钮，省一行高度。
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -136,6 +139,24 @@ fun App(
                             Icon(Icons.Outlined.Refresh, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             AppText(Strings.ACTION_REFRESH_KEY)
+                        }
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            ConfigRow(
+                                Icons.Outlined.Settings,
+                                Strings.LABEL_MAX_CONNECTIONS,
+                                state.maxConnections.toString(),
+                            )
+                        }
+                        OutlinedButton(onClick = { showMaxConnDialog = true }) {
+                            Icon(Icons.Outlined.Edit, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            AppText(Strings.ACTION_CHANGE_MAX_CONNECTIONS)
                         }
                     }
                     HorizontalDivider()
@@ -232,7 +253,7 @@ fun App(
                             leadingContent = {
                                 Icon(Icons.Outlined.Email, contentDescription = null)
                             },
-                            // 点条目 = 把这条重新写回剪贴板：剪贴板被别处覆盖后的兜底。
+                            // 点条目重新写回剪贴板，应对剪贴板被别处覆盖。
                             modifier = Modifier.clickable { onRecopy(entry) },
                         )
                         HorizontalDivider()
@@ -276,13 +297,58 @@ fun App(
                         portError = Strings.portInvalid(portText)
                         return@TextButton
                     }
-                    // 回调返回 null 表示换端口成功；非空是失败原因，留着对话框让用户换一个。
+                    // 返回 null 表示换端口成功；非空为失败原因，留对话框让用户重填。
                     portError = onChangePort(port)
                     if (portError == null) showPortDialog = false
                 }) { AppText(Strings.ACTION_APPLY) }
             },
             dismissButton = {
                 TextButton(onClick = { showPortDialog = false }) { AppText(Strings.ACTION_CANCEL) }
+            },
+        )
+    }
+
+    if (showMaxConnDialog) {
+        var maxConnText by remember { mutableStateOf(state.maxConnections.toString()) }
+        var maxConnError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showMaxConnDialog = false },
+            title = { AppText(Strings.MAX_CONN_EDIT_TITLE) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppText(
+                        Strings.MAX_CONN_EDIT_HINT,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    OutlinedTextField(
+                        value = maxConnText,
+                        onValueChange = {
+                            maxConnText = it
+                            maxConnError = null
+                        },
+                        label = { AppText(Strings.MAX_CONN_EDIT_LABEL) },
+                        isError = maxConnError != null,
+                        supportingText = { maxConnError?.let { AppText(it) } },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val n = maxConnText.trim().toIntOrNull()
+                    if (n == null || n < 1) {
+                        maxConnError = Strings.maxConnInvalid(maxConnText)
+                        return@TextButton
+                    }
+                    // 返回 null 表示修改成功；非空为失败原因，留对话框让用户重填。
+                    maxConnError = onChangeMaxConnections(n)
+                    if (maxConnError == null) showMaxConnDialog = false
+                }) { AppText(Strings.ACTION_APPLY) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMaxConnDialog = false }) { AppText(Strings.ACTION_CANCEL) }
             },
         )
     }

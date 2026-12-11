@@ -175,7 +175,7 @@ func NewTray(cb TrayCallbacks, log func(string)) *Tray {
 // Start 启动托盘消息循环（阻塞当前 goroutine）。
 func (t *Tray) Start() { t.run() }
 
-// addIcon 注册托盘图标；失败（开机时 shell 未就绪）由调用方重试。
+// addIcon 注册托盘图标；失败由调用方重试。
 func (t *Tray) addIcon() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -365,7 +365,7 @@ func (t *Tray) shellNotify(message uintptr, nid *notifyIconData) bool {
 // ─── WndProc 回调（所有参数必须是 uintptr，供 syscall.NewCallback 使用）──
 func wndProc(hwnd, umsg, wparam, lparam uintptr) uintptr {
 	msgID := uint32(umsg)
-	// 资源管理器重启会清空托盘区，收到广播后重新挂图标。
+	// 资源管理器重启会清空托盘区。
 	if created := atomic.LoadUint32(&taskbarCreated); created != 0 && msgID == created {
 		if t := currentTray(); t != nil {
 			t.mu.Lock()

@@ -20,6 +20,7 @@ import java.net.Socket
 data class IpcSnapshot(
     val listen: String,
     val port: Int,
+    val maxConnections: Int,
     val pairingKey: String,
     val autoStart: Boolean,
     val trayResident: Boolean,
@@ -84,6 +85,13 @@ object Ipc {
     /** 改端口：成功返回 null，失败返回原因。 */
     fun changePort(port: Int): String? {
         val resp = request("change_port", mapOf("port" to JsonPrimitive(port)))
+            ?: return "守护进程未响应"
+        return if (resp.ok) null else resp.error
+    }
+
+    /** 改连接上限：成功返回 null，失败返回原因（审查 R-53(10-21)）。 */
+    fun changeMaxConnections(n: Int): String? {
+        val resp = request("change_max_connections", mapOf("maxConnections" to JsonPrimitive(n)))
             ?: return "守护进程未响应"
         return if (resp.ok) null else resp.error
     }

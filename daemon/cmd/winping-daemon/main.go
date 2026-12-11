@@ -42,6 +42,17 @@ func buildConfig(args map[string]string) (app.Config, error) {
 		cfg.Path = v
 	}
 
+	// 连接上限优先级：命令行 > 上次界面保存 > 默认。
+	if v := args["max-connections"]; v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return cfg, fmt.Errorf("非法连接上限：%s", v)
+		}
+		cfg.MaxConnections = n
+	} else if saved := app.LoadMaxConnections(""); saved != 0 {
+		cfg.MaxConnections = saved
+	}
+
 	// 密钥优先级：命令行 > 环境变量 > 已落盘（没有就首次生成）。
 	key := args["key"]
 	if key == "" {

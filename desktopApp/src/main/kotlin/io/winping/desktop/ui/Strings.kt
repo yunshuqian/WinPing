@@ -7,11 +7,13 @@ object Strings {
 
     const val LABEL_LISTEN = "监听地址"
     const val LABEL_PAIRING_KEY = "配对密钥"
+    const val LABEL_MAX_CONNECTIONS = "最大连接数"
     const val SECTION_RECENT = "最近同步"
 
     const val ACTION_REFRESH = "刷新"
     const val ACTION_REFRESH_KEY = "刷新密钥"
     const val ACTION_CHANGE_PORT = "修改端口"
+    const val ACTION_CHANGE_MAX_CONNECTIONS = "修改上限"
     const val ACTION_CLEAR_HISTORY = "清空历史"
     const val ACTION_APPLY = "应用"
     const val ACTION_CANCEL = "取消"
@@ -24,6 +26,13 @@ object Strings {
     const val PORT_EDIT_HINT = "改完立即生效并记住；手机端「桌面端地址」需同步改成新端口，或重新点一次自动发现。"
 
     fun portChangeFailed(reason: String): String = "无法改用该端口：$reason"
+
+    /** 运行中修改连接上限的对话框（审查 R-53(10-21)）。 */
+    const val MAX_CONN_EDIT_TITLE = "修改最大连接数"
+    const val MAX_CONN_EDIT_LABEL = "上限"
+    const val MAX_CONN_EDIT_HINT = "同时在线的手机连接数上限（含未鉴权连接），改完立即生效并记住；多台手机或频繁重连时可调大。"
+
+    fun maxConnInvalid(raw: String): String = "「$raw」不是有效上限，请输入 ≥ 1 的数字。"
 
     /** 清空历史前的确认弹窗。 */
     const val CLEAR_HISTORY_TITLE = "清空历史记录"
@@ -58,7 +67,6 @@ object Strings {
         "检测到已有一个 WinPing 桌面端实例在运行，本次启动已退出。\n" +
             "请在任务栏切到已有窗口，或先关闭它再重新启动。"
 
-    /** 空值占位符。 */
     const val BLANK = "—"
 
     fun running(listen: String, uptimeSeconds: Long): String = "$STATUS_RUNNING · $STATUS_LISTEN $listen · $STATUS_UPTIME ${uptimeSeconds}s"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -45,12 +46,17 @@ func (m *memSink) last() *proto.Envelope {
 
 func startTestServer(t *testing.T) (*Server, *memSink) {
 	t.Helper()
+	return startTestServerWithLimit(t, 8)
+}
+
+func startTestServerWithLimit(t *testing.T, maxConnections int) (*Server, *memSink) {
+	t.Helper()
 	sealer, err := crypto.NewSealer(testKey)
 	if err != nil {
 		t.Fatalf("NewSealer: %v", err)
 	}
 	mem := &memSink{}
-	srv := NewServer("127.0.0.1", 0, proto.Path, testKey, sealer, mem, nil, nil)
+	srv := NewServer("127.0.0.1", 0, proto.Path, maxConnections, testKey, sealer, mem, nil, nil)
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -231,5 +237,116 @@ func TestSmsSealedRoundTrip(t *testing.T) {
 	}
 	if got.Sealed != nil {
 		t.Fatalf("expected decrypted envelope to clear sealed, got %v", *got.Sealed)
+	}
+}
+
+// TestSmsInvalidEnvelopeIsRejected 非法 wire 字段必须回 stored=false 且不落地（审查 R-54）。
+func TestSmsInvalidEnvelopeIsRejected(t *testing.T) {
+	cases := []struct {
+		name string
+		env  string
+	}{
+		{"bad version", `{"v":3,"id":"m-1","deviceId":"d","seq":1,"sentAt":1,"from":"10086","body":"x","code":"1","route":"lan"}`},
+		{"blank id", `{"v":2,"id":"  ","deviceId":"d","seq":1,"sentAt":1,"from":"10086","body":"x","code":"1","route":"lan"}`},
+		{"bad seq", `{"v":2,"id":"m-1","deviceId":"d","seq":0,"sentAt":1,"from":"10086","body":"x","code":"1","route":"lan"}`},
+		{"bad route", `{"v":2,"id":"m-1","deviceId":"d","seq":1,"sentAt":1,"from":"10086","body":"x","code":"1","route":"warp"}`},
+		{"body too long", `{"v":1,"id":"m-1","deviceId":"d","seq":1,"sentAt":1,"from":"10086","body":"` + strings.Repeat("a", 4097) + `","code":"1","route":"lan"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, mem := startTestServer(t)
+			conn := dialTestConn(t, srv.Addr().String())
+			writeText(t, conn, `{"type":"auth","key":"`+testKey+`","deviceId":"phone-1"}`)
+			if f := readFrameType(t, conn); f["type"] != proto.TypeAuthOk {
+				t.Fatalf("expected auth_ok, got %v", f)
+			}
+
+			writeText(t, conn, `{"type":"sms","envelope":`+tc.env+`}`)
+			f := readFrameType(t, conn)
+			if f["type"] != proto.TypeAck {
+				t.Fatalf("expected ack, got %v", f)
+			}
+			if f["stored"] != false {
+				t.Fatalf("expected stored=false for invalid envelope, got %v", f)
+			}
+			if got := mem.last(); got != nil {
+				t.Fatalf("invalid envelope must not reach sink, got %+v", got)
+			}
+		})
+	}
+}
+
+// TestStopClosesActiveConnections Stop 必须显式关掉在途 WebSocket 并回 StatusGoingAway（审查 R-57）。
+func TestStopClosesActiveConnections(t *testing.T) {
+	sealer, err := crypto.NewSealer(testKey)
+	if err != nil {
+		t.Fatalf("NewSealer: %v", err)
+	}
+	srv := NewServer("127.0.0.1", 0, proto.Path, 8, testKey, sealer, &memSink{}, nil, nil)
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	conn := dialTestConn(t, srv.Addr().String())
+	writeText(t, conn, `{"type":"auth","key":"`+testKey+`","deviceId":"phone-1"}`)
+	if f := readFrameType(t, conn); f["type"] != proto.TypeAuthOk {
+		t.Fatalf("expected auth_ok, got %v", f)
+	}
+
+	srv.Stop(context.Background())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _, err = conn.Read(ctx)
+	if err == nil {
+		t.Fatal("expected connection closed by Stop")
+	}
+	if got := websocket.CloseStatus(err); got != websocket.StatusGoingAway {
+		t.Fatalf("expected StatusGoingAway, got %v (err: %v)", got, err)
+	}
+}
+
+// TestPeerPresenceSuppressedAfterStop 已停服务的旧连接不得回吐在线状态（换端口跨代串扰，审查 R-57）。
+func TestPeerPresenceSuppressedAfterStop(t *testing.T) {
+	sealer, err := crypto.NewSealer(testKey)
+	if err != nil {
+		t.Fatalf("NewSealer: %v", err)
+	}
+	var calls []bool
+	srv := NewServer("127.0.0.1", 0, proto.Path, 8, testKey, sealer, &memSink{}, nil, func(hasPeer bool) {
+		calls = append(calls, hasPeer)
+	})
+
+	srv.peerJoined()
+	srv.peerLeft()
+	if len(calls) != 2 || calls[0] != true || calls[1] != false {
+		t.Fatalf("live server presence callbacks = %v, want [true false]", calls)
+	}
+
+	srv.Stop(context.Background())
+	srv.peerJoined()
+	srv.peerLeft()
+	if len(calls) != 2 {
+		t.Fatalf("stopped server must not fire presence callbacks, got %v", calls)
+	}
+}
+
+// TestConnectionLimit 超过上限的连接立刻被拒（StatusTryAgainLater）（审查 R-53(10-21)）。
+func TestConnectionLimit(t *testing.T) {
+	srv, _ := startTestServerWithLimit(t, 1)
+	conn1 := dialTestConn(t, srv.Addr().String())
+	writeText(t, conn1, `{"type":"auth","key":"`+testKey+`","deviceId":"phone-1"}`)
+	if f := readFrameType(t, conn1); f["type"] != proto.TypeAuthOk {
+		t.Fatalf("expected auth_ok, got %v", f)
+	}
+
+	conn2 := dialTestConn(t, srv.Addr().String())
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _, err := conn2.Read(ctx)
+	if err == nil {
+		t.Fatal("expected over-limit connection to be closed")
+	}
+	if got := websocket.CloseStatus(err); got != websocket.StatusTryAgainLater {
+		t.Fatalf("expected StatusTryAgainLater, got %v (err: %v)", got, err)
 	}
 }

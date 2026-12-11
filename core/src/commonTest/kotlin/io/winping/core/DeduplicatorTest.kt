@@ -86,8 +86,7 @@ class DeduplicatorTest {
 
     @Test
     fun 容量为一的边界不会立刻淘汰刚插入的条目() = runTest {
-        // 审查 R-31① 曾判断「capacity=1 时会立刻淘汰刚插入项」，实测与代码都不是这样：
-        // 先插入、再按「超出容量」裁剪，所以容量 1 恰好保留一条。这条用例把边界钉住。
+        // 审查 R-31① 曾判断「capacity=1 时会立刻淘汰刚插入项」，实测并非如此：先插入、再按「超出容量」裁剪，容量 1 恰好保留一条。这条用例把边界钉住。
         val dedup = Deduplicator(windowMs = Long.MAX_VALUE, capacity = 1, clock = Tick())
 
         assertTrue(admit(dedup, raw(body = "1")))
@@ -96,9 +95,8 @@ class DeduplicatorTest {
 
     @Test
     fun 同文重发会被吞掉这是有意的取舍() = runTest {
-        // 产品语义：用户连着点两次「获取验证码」，两条短信正文一字不差，
-        // 第二条会被判成重复而丢掉。判重必须发生在业务加工之前，此时拿不到
-        // 服务端生成的一次性口令，只能按「发件人 + 正文」收敛（见审查 R-31③）。
+        // 产品语义：用户连点两次「获取验证码」、两条短信正文一字不差时，第二条被判重丢掉。
+        // 判重发生在业务加工之前，拿不到服务端一次性口令，只能按「发件人 + 正文」收敛（见审查 R-31③）。
         val dedup = Deduplicator(clock = Tick())
 
         assertTrue(admit(dedup, raw(body = "验证码 888888")))

@@ -18,6 +18,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** 鉴权被对端明确拒绝：可达但配对密钥不对，应改配置。 */
+class KeyRejectedException : IllegalStateException("pairing key rejected by desktop")
+
+/** 鉴权窗口内未完成握手：多半是网络不通/防火墙，与密钥无关。 */
+class UnreachableException(timeoutMs: Long) : IllegalStateException("unreachable within ${timeoutMs}ms")
+
 /**
  * 出站适配器之一：局域网 WebSocket 客户端，负责建连鉴权、发信封、等 ACK。
  * 只搬运信封，不负责加密：加密封装由 core 的 `EncryptedTransport` 统一施加（见 README「架构设计」§3.2）。
@@ -76,10 +82,7 @@ class WebSocketTransport(
         val ok = withTimeoutOrNull(authTimeoutMs) { authResult.await() } ?: false
         if (!ok) {
             close()
-            // 两种失败给出可区分的文案：密钥错该改配置，连不上该查网络/防火墙。
-            throw IllegalStateException(
-                if (authRejected) "pairing key rejected by desktop" else "unreachable within ${authTimeoutMs}ms",
-            )
+            if (authRejected) throw KeyRejectedException() else throw UnreachableException(authTimeoutMs)
         }
     }
 
@@ -190,8 +193,8 @@ class WebSocketTransport(
 }
 
 /**
- * 局域网 WebSocket 共用的 OkHttpClient。
- * 连接池与线程池挂在 client 上，必须进程内单例；单个 WebSocket 关闭只该关 socket，不该销毁 client。
+ * 局域网 WebSocket 共用的 OkHttpClient，必须进程内单例。
+ * 单个 WebSocket 关闭只该关 socket，不该销毁 client。
  */
 internal object LanHttpClient {
     val shared: OkHttpClient = OkHttpClient.Builder()

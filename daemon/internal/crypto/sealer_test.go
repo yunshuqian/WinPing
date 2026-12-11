@@ -49,7 +49,6 @@ func TestSealOpenRoundTrip(t *testing.T) {
 		t.Fatalf("roundtrip mismatch: code=%v body=%q", gotCode, gotBody)
 	}
 
-	// 无码短信同样往返（code 为 nil）。
 	sealed2, err := sealer.Seal(nil, "您的快递已到驿站")
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +62,7 @@ func TestSealOpenRoundTrip(t *testing.T) {
 	}
 }
 
-// 密钥不同解不开；密文被篡改解不开。
+// 密钥不同解不开。
 func TestSealOpenFailure(t *testing.T) {
 	sealer, _ := NewSealer("ABC23456")
 	other, _ := NewSealer("XYZ98765")

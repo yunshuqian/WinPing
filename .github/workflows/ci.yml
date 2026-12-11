@@ -1,7 +1,6 @@
 name: ci
 
-# 最廉价的「改完还编得过、跑得过」保护（审查 R-17）。
-# 只跑能稳定离线复现的部分：ktlint 风格检查、core / desktopApp / androidApp 的用例 + androidApp 的 debug 构建。
+# 最廉价的「改完还编得过、跑得过」保护（审查 R-17）：只跑能稳定离线复现的部分。
 # 不打包 release（需要签名凭据）、不碰真机相关的东西。
 
 on:

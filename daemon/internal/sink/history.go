@@ -69,7 +69,7 @@ func (h *HistorySink) Entries() []*proto.Envelope {
 	return out
 }
 
-// Clear 清空历史（落盘与内存一起）；失败返回 false。
+// Clear 清空历史（落盘与内存一起）。
 func (h *HistorySink) Clear() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -110,7 +110,7 @@ func (h *HistorySink) loadLocked() error {
 		if err != nil {
 			continue
 		}
-		// 旧版本落下的无码短信在加载时直接跳过，界面上不再显示。
+		// 加载时同样跳过旧版无码短信。
 		if env.Code == nil || strings.TrimSpace(*env.Code) == "" {
 			continue
 		}

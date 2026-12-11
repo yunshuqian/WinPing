@@ -93,8 +93,7 @@ class EnvelopeTest {
 
     @Test
     fun 未知字段被容忍而不报错() {
-        // 与 schema 的 `additionalProperties: false` 有意不一致：
-        // 契约对发送方严格、对接收方宽容，否则新增字段会打挂旧版本（Envelope / Frame 共用一份 JSON 配置）
+        // 与 schema 的 `additionalProperties: false` 有意不一致：契约对发送方严格、对接收方宽容，否则新增字段会打挂旧版本。
         val raw = Envelope.encode(envelope()).dropLast(1) + ",\"futureField\":123}"
 
         assertEquals("d-1", Envelope.decode(raw).id)

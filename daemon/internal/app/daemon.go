@@ -23,9 +23,13 @@ import (
 // beaconsQuick / beaconsSlow：有对端快速广播，无对端调慢降功耗。
 const (
 	beaconsQuick = 2000
-	beaconsSlow  = 30000
 
-	// historyPreview 快照只带最近 50 条。
+	// beaconsSlow 与手机端发现窗口（12s）配套：慢速广播必须短于窗口，否则「自动发现」会漏包。
+	beaconsSlow = 10000
+
+	// peerLeaveGrace 对端离开后保持快发一段：手机发现窗口有限，立即降速会让「刚断开就发现」听不到包。
+	peerLeaveGrace = 60 * time.Second
+
 	historyPreview = 50
 )
 
@@ -55,14 +59,16 @@ type Daemon struct {
 	history   *sink.HistorySink
 	clipboard *sink.ClipboardSink
 
-	mu         sync.Mutex
-	sealer     *crypto.Sealer
-	pairingKey string
-	listenPort int
-	server     *ws.Server
-	beacon     *Beacon
-	ipcSrv     *ipc.Server
-	startedAt  atomic.Int64
+	mu             sync.Mutex
+	sealer         *crypto.Sealer
+	pairingKey     string
+	listenPort     int
+	maxConnections int
+	server         *ws.Server
+	beacon         *Beacon
+	slowTimer      *time.Timer
+	ipcSrv         *ipc.Server
+	startedAt      atomic.Int64
 
 	stateMu      sync.RWMutex
 	trayResident bool
@@ -82,14 +88,15 @@ func NewDaemon(cfg Config, log func(string)) (*Daemon, error) {
 		return nil, err
 	}
 	return &Daemon{
-		cfg:          cfg,
-		log:          log,
-		history:      sink.NewHistorySink(cfg.HistoryPath, cfg.HistoryLimit),
-		clipboard:    sink.NewClipboardSink(cfg.ClipboardMode),
-		sealer:       sealer,
-		pairingKey:   cfg.PairingKey,
-		listenPort:   cfg.ListenPort,
-		trayResident: LoadTrayResident(""),
+		cfg:            cfg,
+		log:            log,
+		history:        sink.NewHistorySink(cfg.HistoryPath, cfg.HistoryLimit),
+		clipboard:      sink.NewClipboardSink(cfg.ClipboardMode),
+		sealer:         sealer,
+		pairingKey:     cfg.PairingKey,
+		listenPort:     cfg.ListenPort,
+		maxConnections: cfg.MaxConnections,
+		trayResident:   LoadTrayResident(""),
 	}, nil
 }
 
@@ -102,7 +109,7 @@ func (d *Daemon) Start() error {
 
 	srv := ws.NewServer(
 		d.cfg.ListenHost, d.listenPort, d.cfg.Path,
-		d.pairingKey, d.sealer, guarded, d.log,
+		d.maxConnections, d.pairingKey, d.sealer, guarded, d.log,
 		func(hasAuthedPeer bool) { d.onPeerPresenceChanged(hasAuthedPeer) },
 	)
 	if err := srv.Start(); err != nil {
@@ -120,6 +127,10 @@ func (d *Daemon) Stop() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	if d.slowTimer != nil {
+		d.slowTimer.Stop()
+		d.slowTimer = nil
+	}
 	if d.beacon != nil {
 		d.beacon.Stop()
 		d.beacon = nil
@@ -135,7 +146,7 @@ func (d *Daemon) Stop() {
 	d.removeIpcFile()
 }
 
-// RefreshPairingKey 生成新密钥 → 落盘 → 对后续握手即时生效；返回新密钥。
+// RefreshPairingKey 生成新密钥落盘，对后续握手即时生效。
 func (d *Daemon) RefreshPairingKey() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -170,7 +181,7 @@ func (d *Daemon) ChangePort(newPort int) error {
 	guarded := d.buildSinkLocked()
 	candidate := ws.NewServer(
 		d.cfg.ListenHost, newPort, d.cfg.Path,
-		d.pairingKey, d.sealer, guarded, d.log,
+		d.maxConnections, d.pairingKey, d.sealer, guarded, d.log,
 		func(hasAuthedPeer bool) { d.onPeerPresenceChanged(hasAuthedPeer) },
 	)
 	if err := candidate.Start(); err != nil {
@@ -182,8 +193,12 @@ func (d *Daemon) ChangePort(newPort int) error {
 	}
 	d.server = candidate
 	d.listenPort = newPort
-	SavePort(newPort, "") // 落盘，下次启动沿用。
+	SavePort(newPort, "") // 下次启动沿用。
 
+	if d.slowTimer != nil {
+		d.slowTimer.Stop()
+		d.slowTimer = nil
+	}
 	if d.beacon != nil {
 		d.beacon.Stop()
 	}
@@ -191,7 +206,7 @@ func (d *Daemon) ChangePort(newPort int) error {
 	return nil
 }
 
-// ClearHistory 同时清空内存与磁盘历史；返回是否成功。
+// ClearHistory 同时清空内存与磁盘历史。
 func (d *Daemon) ClearHistory() bool {
 	return d.history.Clear()
 }
@@ -229,6 +244,21 @@ func (d *Daemon) SetTrayResident(enabled bool) {
 	SaveTrayResident(enabled, "")
 }
 
+// SetMaxConnections 调整连接上限并落盘，重启后沿用（审查 R-53(10-21)）。
+func (d *Daemon) SetMaxConnections(n int) error {
+	if n < 1 {
+		return errInvalidMaxConnections
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.maxConnections = n
+	if d.server != nil {
+		d.server.SetMaxConnections(n)
+	}
+	SaveMaxConnections(n, "")
+	return nil
+}
+
 // ─── ipc.Backend ─────────────────────────────────────────
 
 // Snapshot 供 UI 轮询的只读快照。
@@ -240,6 +270,7 @@ func (d *Daemon) Snapshot() ipc.Snapshot {
 	d.mu.Lock()
 	listen := fmt.Sprintf("%s:%d%s", d.cfg.ListenHost, d.listenPort, d.cfg.Path)
 	port := d.listenPort
+	maxConnections := d.maxConnections
 	pairingKey := d.pairingKey
 	var online bool
 	if d.server != nil {
@@ -253,14 +284,15 @@ func (d *Daemon) Snapshot() ipc.Snapshot {
 	}
 
 	return ipc.Snapshot{
-		Listen:        listen,
-		Port:          port,
-		PairingKey:    pairingKey,
-		AutoStart:     isAutoStartEnabled(),
-		TrayResident:  trayResident,
-		Online:        online,
-		UptimeSeconds: uptime,
-		Entries:       d.entries(),
+		Listen:         listen,
+		Port:           port,
+		MaxConnections: maxConnections,
+		PairingKey:     pairingKey,
+		AutoStart:      isAutoStartEnabled(),
+		TrayResident:   trayResident,
+		Online:         online,
+		UptimeSeconds:  uptime,
+		Entries:        d.entries(),
 	}
 }
 
@@ -310,7 +342,6 @@ func (d *Daemon) Run() {
 		OnToggleAutoStart: func(enabled bool) { setAutoStart(enabled, exe, d.log) },
 		OnExit:            func() { tray.Exit(); cleanup() },
 	}, d.log)
-	// 落地事件同时通知托盘气泡与 UI。
 	d.listenLanded(func(seq int64) { tray.NotifyLanded(seq) })
 	d.listenLanded(func(seq int64) { ipcSrv.NotifyLanded(seq) })
 
@@ -396,23 +427,42 @@ func (d *Daemon) startBeaconLocked() {
 		d.log("discovery: " + err.Error())
 		return
 	}
-	d.beacon = NewBeacon(d.cfg.BeaconPort, payload, beaconsQuick, d.log)
-	d.beacon.Start(beaconsQuick)
+	// 起播即慢速：开机无对端时 2s 快发纯属白耗，peerJoined 再切快。
+	d.beacon = NewBeacon(d.cfg.BeaconPort, payload, beaconsSlow, d.log)
+	d.beacon.Start(beaconsSlow)
 }
 
-// onPeerPresenceChanged 低占用：对端离开后信标放慢，减少无谓网络收发。
+// onPeerPresenceChanged 低占用：有对端立即快速广播，对端离开后宽限一段再降速（见 peerLeaveGrace）。
 func (d *Daemon) onPeerPresenceChanged(hasPeer bool) {
 	d.mu.Lock()
-	b := d.beacon
-	d.mu.Unlock()
-	if b == nil {
+	defer d.mu.Unlock()
+
+	if d.slowTimer != nil {
+		d.slowTimer.Stop()
+		d.slowTimer = nil
+	}
+	if d.beacon == nil {
 		return
 	}
 	if hasPeer {
-		b.SetIntervalMs(beaconsQuick)
-	} else {
-		b.SetIntervalMs(beaconsSlow)
+		d.beacon.SetIntervalMs(beaconsQuick)
+		return
 	}
+	d.slowTimer = time.AfterFunc(peerLeaveGrace, d.enterSlowBeacon)
+}
+
+// enterSlowBeacon 宽限到点复查：探活与重连抖动会让对端短暂进出。
+func (d *Daemon) enterSlowBeacon() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.slowTimer = nil
+	if d.beacon == nil {
+		return
+	}
+	if d.server != nil && d.server.HasAuthedPeer() {
+		return
+	}
+	d.beacon.SetIntervalMs(beaconsSlow)
 }
 
 // ─── ipc.txt 落盘与清理 ─────────────────────────────────
@@ -435,6 +485,8 @@ func randomHex(n int) string {
 }
 
 var errInvalidPort = &portError{"端口需在 1–65535 之间"}
+
+var errInvalidMaxConnections = errors.New("连接上限需 ≥ 1")
 
 type portError struct{ reason string }
 

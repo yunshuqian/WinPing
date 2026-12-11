@@ -1,10 +1,6 @@
 # 版本目录 —— 全仓版本号的唯一来源。
-#
-# 之前版本号散在 4 个 build 脚本里（Kotlin 2.0.20 写了 6 遍、coroutines 1.8.1 写了 3 遍），
-# 升级要逐个手改、漏一处就漂移（见审查 R-05）。
-#
-# 用法：插件用 alias(libs.plugins.xxx)，依赖用 libs.xxx.yyy。
-# `libs` 访问器由 Gradle 依据本文件自动生成，无需在 settings 里额外声明。
+# 之前版本号散在 4 个 build 脚本里（Kotlin 2.0.20 写了 6 遍、coroutines 1.8.1 写了 3 遍），升级要逐个手改、漏一处就漂移（见审查 R-05）。
+# 用法：插件用 alias(libs.plugins.xxx)，依赖用 libs.xxx.yyy；`libs` 访问器由 Gradle 依据本文件自动生成，无需在 settings 里额外声明。
 
 [versions]
 agp = "8.6.1"
@@ -18,8 +14,7 @@ androidxCoreKtx = "1.13.1"
 androidxActivityCompose = "1.9.2"
 javaWebsocket = "1.5.7"
 ktlintGradle = "12.1.2"
-# 本机只装了 build-tools 35.0.0，显式指定可避免 AGP 去下载 34.0.0。
-# 这是**本机环境约束**，不是项目选型 —— 换机器时可能要改（见审查 R-05 剩余项）。
+# 本机只装了 build-tools 35.0.0，显式指定可避免 AGP 去下载 34.0.0；这是本机环境约束、不是项目选型，换机器时可能要改（见审查 R-05 剩余项）。
 buildTools = "35.0.0"
 
 [libraries]

@@ -76,7 +76,6 @@ private val fontDirs: List<File> = listOfNotNull(
     System.getenv("LOCALAPPDATA")?.let { File(it, "Microsoft/Windows/Fonts") },
 ).filter { it.isDirectory }
 
-/** 按文件名前缀找开源宋体：Noto Serif SC（思源宋体）优先。 */
 private fun findCjkSerifFile(): File? = fontDirs.asSequence()
     .flatMap { dir -> dir.listFiles()?.asSequence() ?: emptySequence() }
     .firstOrNull { file ->
@@ -97,8 +96,8 @@ private fun isCjkCodePoint(codePoint: Int): Boolean = when (Character.UnicodeScr
 }
 
 /**
- * 按字符脚本切成「汉字」与「拉丁」两类，拉丁段套 Times New Roman。
- * Compose 的 FontFamily 不支持按脚本回退，只能在这里手工分段（混排文案很常见：`0.0.0.0:8870/sms`、密钥）。
+ * 按字符脚本切成汉字与拉丁两段，拉丁段套 Times New Roman。
+ * Compose 的 FontFamily 不支持按脚本回退，只能手工分段（混排文案很常见）。
  */
 fun localizedText(text: String): AnnotatedString {
     if (text.isEmpty()) return AnnotatedString(text)
@@ -290,7 +289,7 @@ fun WinPingTheme(content: @Composable () -> Unit) {
     )
 }
 
-/** 右上角的主题切换：三个选项（跟随系统 / 浅色 / 深色），默认跟随系统。 */
+/** 右上角的主题切换菜单。 */
 @Composable
 fun ThemeModeSelector(modifier: Modifier = Modifier) {
     var expanded by remember { mutableStateOf(false) }

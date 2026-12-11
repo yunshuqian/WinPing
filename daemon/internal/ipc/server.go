@@ -13,14 +13,15 @@ import (
 
 // Snapshot 是 UI 展示用的状态快照，字段与 UI 侧 IpcSnapshot 对齐。
 type Snapshot struct {
-	Listen        string            `json:"listen"`
-	Port          int               `json:"port"`
-	PairingKey    string            `json:"pairingKey"`
-	AutoStart     bool              `json:"autoStart"`
-	TrayResident  bool              `json:"trayResident"`
-	Online        bool              `json:"online"`
-	UptimeSeconds int64             `json:"uptimeSeconds"`
-	Entries       []*proto.Envelope `json:"entries"`
+	Listen         string            `json:"listen"`
+	Port           int               `json:"port"`
+	MaxConnections int               `json:"maxConnections"`
+	PairingKey     string            `json:"pairingKey"`
+	AutoStart      bool              `json:"autoStart"`
+	TrayResident   bool              `json:"trayResident"`
+	Online         bool              `json:"online"`
+	UptimeSeconds  int64             `json:"uptimeSeconds"`
+	Entries        []*proto.Envelope `json:"entries"`
 }
 
 // Backend 是 IPC 服务要回调的 daemon 能力集。
@@ -28,6 +29,7 @@ type Backend interface {
 	Snapshot() Snapshot
 	RefreshPairingKey() string
 	ChangePort(int) error
+	SetMaxConnections(int) error
 	ClearHistory() bool
 	Recopy(id string) error
 	SetAutoStart(bool)
@@ -38,11 +40,12 @@ type Backend interface {
 
 // request 是 UI → daemon 的一行 JSON。
 type request struct {
-	Token   string `json:"token"`
-	Cmd     string `json:"cmd"`
-	Port    int    `json:"port,omitempty"`
-	Enabled *bool  `json:"enabled,omitempty"`
-	Id      string `json:"id,omitempty"`
+	Token          string `json:"token"`
+	Cmd            string `json:"cmd"`
+	Port           int    `json:"port,omitempty"`
+	MaxConnections int    `json:"maxConnections,omitempty"`
+	Enabled        *bool  `json:"enabled,omitempty"`
+	Id             string `json:"id,omitempty"`
 }
 
 // Server 监听 127.0.0.1 随机端口，端口与 token 由宿主落盘供 UI 发现。
@@ -170,6 +173,12 @@ func (c *client) dispatch(req request) {
 		c.reply(true, "", map[string]any{"pairingKey": key})
 	case "change_port":
 		if err := b.ChangePort(req.Port); err != nil {
+			c.reply(false, err.Error(), nil)
+			return
+		}
+		c.reply(true, "", nil)
+	case "change_max_connections":
+		if err := b.SetMaxConnections(req.MaxConnections); err != nil {
 			c.reply(false, err.Error(), nil)
 			return
 		}

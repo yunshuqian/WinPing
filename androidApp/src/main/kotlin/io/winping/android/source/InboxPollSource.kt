@@ -32,7 +32,7 @@ class InboxPollSource(private val context: Context) : SmsSource {
     @Volatile
     private var generation = 0
 
-    /** 已消费的最大 _ID，跨进程重启持久化（见类注释）。 */
+    /** 已消费的最大 _ID，跨进程重启持久化。 */
     private var baseline: Long = NO_BASELINE
 
     override fun start(onMessage: (RawSms) -> Unit) {

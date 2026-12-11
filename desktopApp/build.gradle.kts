@@ -15,7 +15,7 @@ dependencies {
     implementation(compose.material3)
     // 刻意不用 materialIconsExtended：36 MB 图标全集，桌面端没有 R8 可裁，会整包顶体积。
 
-    // UI-only 进程的职责是展示 + 下发操作，收码逻辑在 Go 守护进程；本机通信用本地 IPC。
+    // UI-only 进程经本地 IPC（JSON）与 Go 守护进程通信。
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(kotlin("test"))
@@ -27,8 +27,7 @@ tasks.withType<KotlinCompile>().configureEach {
     }
 }
 
-// 必须与 Kotlin 的 jvmTarget 对齐，否则 Gradle 会以
-// "Inconsistent JVM-target compatibility" 拒绝编译。
+// 必须与 Kotlin 的 jvmTarget 对齐，否则 Gradle 以 "Inconsistent JVM-target compatibility" 拒绝编译。
 tasks.withType<JavaCompile>().configureEach {
     sourceCompatibility = "17"
     targetCompatibility = "17"
@@ -54,7 +53,7 @@ compose.desktop {
         nativeDistributions {
             packageName = "WinPingUI"
             packageVersion = "0.1.0"
-            // 文件属性只保留功能说明，不写公司名（vendor 留空）。
+            // 文件属性只保留功能说明，不写公司名。
             description = "验证码同步"
             vendor = ""
             copyright = "© WinPing"

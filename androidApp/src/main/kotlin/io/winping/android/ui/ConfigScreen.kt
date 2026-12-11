@@ -92,6 +92,7 @@ internal fun ConfigScreen(
     // 协程里回填文案时不能调 @Composable 的 stringResource，先在这里取好。
     val discoveredText = stringResource(R.string.feedback_discovered)
     val discoverNoneText = stringResource(R.string.feedback_discover_none)
+    val discoverUnreachableText = stringResource(R.string.feedback_discover_unreachable)
     val keyMismatchText = stringResource(R.string.feedback_key_mismatch)
 
     if (keyMismatch) {
@@ -149,6 +150,7 @@ internal fun ConfigScreen(
                             }
 
                             DiscoveryResult.NoDesktop -> discoverFeedback = discoverNoneText
+                            DiscoveryResult.Unreachable -> discoverFeedback = discoverUnreachableText
                             DiscoveryResult.KeyMismatch -> keyMismatch = true
                         }
                         discovering = false

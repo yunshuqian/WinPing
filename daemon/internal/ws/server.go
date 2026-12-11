@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -23,6 +24,12 @@ import (
 
 // maxFrameChars = MAX_BODY_LENGTH × 最坏转义膨胀 + 信封开销。
 const maxFrameChars = proto.MaxBodyLength*6 + 512
+
+// 心跳兜底节奏：与手机端 pingInterval(60s) 同量级，半开连接最迟约 90s 被回收。
+const (
+	keepAliveInterval = 60 * time.Second
+	keepAliveTimeout  = 30 * time.Second
+)
 
 type session struct {
 	authed bool
@@ -36,10 +43,13 @@ type Server struct {
 	sink sink.Sink
 	log  func(string)
 
-	// 鉴权摘要与解封密钥需原子一起换（刷新密钥）。
+	// 鉴权摘要与解封密钥需原子一起换（刷新密钥）；连接集合与上限同锁（审查 R-57 / R-53(10-21)）。
 	mu             sync.Mutex
 	sealer         *crypto.Sealer
 	expectedDigest [32]byte
+	conns          map[*websocket.Conn]struct{}
+	maxConns       int
+	stopped        bool
 
 	authedPeers           int32
 	onPeerPresenceChanged func(bool)
@@ -49,10 +59,12 @@ type Server struct {
 }
 
 // NewServer 组装服务端；sealer 必传（不允许明文模式启动）。
+// maxConnections 是同时在线连接上限（含未鉴权），≤0 表示不限。
 func NewServer(
 	host string,
 	port int,
 	path string,
+	maxConnections int,
 	pairingKey string,
 	sealer *crypto.Sealer,
 	sink sink.Sink,
@@ -73,6 +85,8 @@ func NewServer(
 		log:                   log,
 		sealer:                sealer,
 		expectedDigest:        sha256.Sum256([]byte(pairingKey)),
+		conns:                 make(map[*websocket.Conn]struct{}),
+		maxConns:              maxConnections,
 		onPeerPresenceChanged: onPeerPresenceChanged,
 	}
 	return s
@@ -115,11 +129,56 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// Stop 关闭监听（等待在途连接结束）。
+// Stop 关闭监听与全部 WebSocket（含 hijack 连接，StatusGoingAway 通知对端）。
+// 停后抑制在线状态回调：换端口时旧连接收尾不再打扰新代服务的信标节奏（审查 R-57）。
 func (s *Server) Stop(ctx context.Context) {
+	s.mu.Lock()
+	s.stopped = true
+	conns := make([]*websocket.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.conns = make(map[*websocket.Conn]struct{})
+	s.mu.Unlock()
+
+	// 异步关：Close 对死对端最长阻塞约 10s（5s 写 + 5s 等回），不能卡住调用方的锁。
+	for _, c := range conns {
+		go func(c *websocket.Conn) { _ = c.Close(websocket.StatusGoingAway, "server stopping") }(c)
+	}
 	if s.httpSrv != nil {
 		_ = s.httpSrv.Shutdown(ctx)
 	}
+}
+
+// SetMaxConnections 运行中调整连接上限，只影响新连接（审查 R-53(10-21)）。
+func (s *Server) SetMaxConnections(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxConns = n
+}
+
+// trackConn 登记连接；服务已停或超上限时拒绝。上限 ≤0 表示不限。
+func (s *Server) trackConn(conn *websocket.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped || (s.maxConns > 0 && len(s.conns) >= s.maxConns) {
+		return false
+	}
+	s.conns[conn] = struct{}{}
+	return true
+}
+
+func (s *Server) untrackConn(conn *websocket.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.conns, conn)
+}
+
+// isStopped 在线状态回调前必查：已停服务的旧连接不再回吐到 daemon（审查 R-57）。
+func (s *Server) isStopped() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -138,7 +197,20 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
+	if !s.trackConn(conn) {
+		s.log("transport/lan: connection rejected (stopped or connection limit reached)")
+		_ = conn.Close(websocket.StatusTryAgainLater, "connection limit")
+		return
+	}
+	defer s.untrackConn(conn)
+
 	conn.SetReadLimit(maxFrameChars)
+
+	// 心跳兜底：断网/走开的手机留下半开连接会永远占坑、把真手机挡在上限外（审查 R-53(10-21)）。
+	// Ping 必须与 handler 的 Read 循环并行（pong 靠 Read 读回，见 coder/websocket 文档）。
+	keepCtx, stopKeep := context.WithCancel(r.Context())
+	defer stopKeep()
+	go s.keepAlive(keepCtx, conn)
 
 	sess := &session{}
 	ctx := r.Context()
@@ -155,6 +227,27 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	if sess.authed {
 		s.peerLeft()
+	}
+}
+
+// keepAlive 周期 ping 对端，无 pong 即判死连接就地关掉（StatusGoingAway）。
+func (s *Server) keepAlive(ctx context.Context, conn *websocket.Conn) {
+	ticker := time.NewTicker(keepAliveInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		pingCtx, cancel := context.WithTimeout(ctx, keepAliveTimeout)
+		err := conn.Ping(pingCtx)
+		cancel()
+		if err != nil {
+			s.log("transport/lan: peer unresponsive, closing connection")
+			_ = conn.Close(websocket.StatusGoingAway, "ping timeout")
+			return
+		}
 	}
 }
 
@@ -201,6 +294,14 @@ func (s *Server) handleSms(conn *websocket.Conn, ctx context.Context, sess *sess
 	env := sms.Envelope
 	if err := s.unseal(env); err != nil {
 		s.log("transport/lan: unseal failed: " + err.Error())
+		b, _ := proto.EncodeAck(env.Id, false, "")
+		s.send(conn, ctx, b)
+		return
+	}
+
+	// wire 字段校验与 core.Envelope.init 对称；非法信封回 stored=false 不落地（审查 R-54）。
+	if err := env.Validate(); err != nil {
+		s.log("transport/lan: invalid envelope: " + err.Error())
 		b, _ := proto.EncodeAck(env.Id, false, "")
 		s.send(conn, ctx, b)
 		return
@@ -280,7 +381,7 @@ func (s *Server) newSessionId() string {
 }
 
 func (s *Server) peerJoined() {
-	if atomic.AddInt32(&s.authedPeers, 1) == 1 {
+	if atomic.AddInt32(&s.authedPeers, 1) == 1 && !s.isStopped() {
 		s.onPeerPresenceChanged(true)
 	}
 }
@@ -292,7 +393,7 @@ func (s *Server) peerLeft() {
 			return
 		}
 		if atomic.CompareAndSwapInt32(&s.authedPeers, v, v-1) {
-			if v-1 == 0 {
+			if v-1 == 0 && !s.isStopped() {
 				s.onPeerPresenceChanged(false)
 			}
 			return

@@ -14,8 +14,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(libs.kotlinx.coroutines.core)
-            // implementation 而非 api：Envelope / Frame / Beacon 的 encode/decode 都在
-            // core 内部完成，消费方只调这几个入口，不需要拿到序列化器。
+            // implementation 而非 api：Envelope/Frame/Beacon 的 encode/decode 都在 core 内部，消费方不需要序列化器。
             implementation(libs.kotlinx.serialization.json)
         }
         commonTest.dependencies {
@@ -23,9 +22,8 @@ kotlin {
             implementation(libs.kotlinx.coroutines.test)
         }
 
-        // androidMain 与 jvmMain 都是 JVM，共享一份实现 —— 同一段 I/O 胶水不写两遍。
-        // 注意必须用 getByName 拿 KotlinSourceSet 本体：commonMain 这个委托属性给的是
-        // NamedDomainObjectProvider，类型对不上 dependsOn。
+        // androidMain 与 jvmMain 都是 JVM，共享一份实现，同一段 I/O 胶水不写两遍。
+        // 必须用 getByName 拿 KotlinSourceSet 本体：commonMain 委托属性给的是 NamedDomainObjectProvider，对不上 dependsOn。
         val shared = getByName("commonMain")
         val jvmCommonMain = create("jvmCommonMain").apply { dependsOn(shared) }
         getByName("androidMain").dependsOn(jvmCommonMain)

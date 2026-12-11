@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 桌面图标拉起的新任务不带排除标志，直接改当前任务的标志，避免重建任务造成闪屏。
+        // 桌面图标拉起的新任务不带排除标志，故每次启动要按落盘值重新对齐。
         hideRecents.value = prefs.getBoolean(KEY_HIDE_RECENTS, false)
         applyRecentsVisibility(hideRecents.value)
 
@@ -155,10 +155,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * 直接改当前任务的排除标志（API 23+），不重建任务。
-     * 重建会让窗口“出现→消失→再现”，是打开应用闪一下的根因。
-     */
+    /** 直接改当前任务的排除标志（API 23+）；重建任务会让窗口闪现，是闪屏根因。 */
     private fun applyRecentsVisibility(hidden: Boolean) {
         val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         activityManager.appTasks.forEach { it.setExcludeFromRecents(hidden) }
@@ -222,10 +219,7 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) ==
             PackageManager.PERMISSION_GRANTED
 
-    /**
-     * 保存前校验：只接受 ws:// / wss://；`winping-cloud://` 尚未实现，明确拒绝而不是进入退避循环。
-     * 手机端回环地址等于连自己，必须单独拦下。未知 scheme 一律不落盘（审查 R-40 / R-42）。
-     */
+    /** 保存前校验（审查 R-40 / R-42），规则见 [EndpointPolicy]。 */
     private fun checkEndpoint(endpoint: String): EndpointPolicy.Check = EndpointPolicy.check(endpoint)
 
     companion object {

@@ -6,8 +6,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// 正式版签名凭据放在根目录、已被 .gitignore 排除的 keystore.properties 里；
-// 文件不存在时 release 就退化成不签名（仍可打包，便于 CI 无密钥环境）。
+// 正式版签名凭据放在根目录、已被 .gitignore 排除的 keystore.properties 里；文件不存在时 release 就退化成不签名（仍可打包，便于 CI 无密钥环境）。
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
@@ -55,7 +54,7 @@ android {
 
     buildTypes {
         release {
-            // 正式包开混淆 + 资源压缩，把没用到的代码与资源裁掉
+            // 正式包开混淆 + 资源压缩
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

@@ -43,7 +43,6 @@ class ScoringCodeExtractor(
 
             score += lengthScore(kind, token.length)
 
-            // 全文语境
             if (hasContext) score += WEIGHT_GLOBAL_CONTEXT
             if (hasNoise) score -= PENALTY_NOISE
 

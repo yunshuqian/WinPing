@@ -53,10 +53,18 @@ func (b *Beacon) Start(intervalMs int64) {
 	go b.run(conn)
 }
 
+// targetRefresh 广播目标重算间隔：网卡/网段变化后旧广播地址会永久失效，必须定期重取。
+const targetRefresh = 30 * time.Second
+
 func (b *Beacon) run(conn *net.UDPConn) {
 	defer conn.Close()
 	targets := broadcastAddrs(b.port)
+	refreshedAt := time.Now()
 	for b.running.Load() {
+		if time.Since(refreshedAt) >= targetRefresh {
+			targets = broadcastAddrs(b.port)
+			refreshedAt = time.Now()
+		}
 		for _, t := range targets {
 			if _, err := conn.WriteToUDP(b.payload, t); err != nil && b.running.Load() {
 				b.log("discovery: broadcast failed: " + err.Error())

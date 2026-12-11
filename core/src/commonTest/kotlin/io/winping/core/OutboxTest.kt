@@ -12,9 +12,7 @@ import kotlin.test.assertTrue
 class OutboxTest {
 
     /**
-     * append 语义（不是按 id 覆盖）：真实实现是盲目追加行，测试替身必须一致，
-     * 否则会掩盖 `id` 复用这类问题（见审查 R-33②）。
-     *
+     * append 语义（不是按 id 覆盖）：真实实现是盲目追加行，测试替身必须一致，否则会掩盖 `id` 复用问题（见审查 R-33②）。
      * `seqHigh` 独立于队列内容，对应真实实现的 `outbox.seq` 高水位文件。
      */
     private class InMemoryStore : OutboxStore {
@@ -104,8 +102,7 @@ class OutboxTest {
 
     @Test
     fun 队列清空后重启seq仍不归零() = runTest {
-        // 这是 R-01 的核心场景：老实现只从「尚未 ACK 的条目」反推 seq，
-        // 队列全部 ACK → 文件为空 → 重启后 seq 从 0 起 → id 复用 → 桌面端 key 冲突崩溃。
+        // R-01 的核心场景：老实现只从「尚未 ACK 的条目」反推 seq，队列全 ACK → 文件为空 → 重启 seq 归零 → id 复用 → 桌面端 key 冲突崩溃。
         val first = outbox().ingest(RawSms("106", "验证码 111111", 1_000L))!!
         outbox().ackAll(listOf(first.id))
         assertTrue(store.items.isEmpty())

@@ -4,6 +4,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
@@ -45,12 +47,17 @@ class SyncService : Service() {
     private val status = SyncStatusPublisher(this)
 
     private lateinit var deviceId: String
-    private lateinit var outbox: Outbox
 
     /** 发送循环在锁外读取，重建在锁内写入。 */
     @Volatile
-    private lateinit var transport: Transport
+    private var pipeline: Pipeline? = null
     private lateinit var sources: List<SmsSource>
+
+    /**
+     * 管道快照：传输与队列成对出现、整体换新（审查 R-56）。
+     * 单字段原子发布，读方要么见旧组合、要么见新组合，不会再拿到新传输配旧队列。
+     */
+    private class Pipeline(val transport: Transport, val outbox: Outbox)
 
     /** 当前管道对应的配置，与 prefs 不一致就重建（见 [ensurePipeline]）。 */
     @Volatile
@@ -76,6 +83,9 @@ class SyncService : Service() {
     @Volatile
     private var lastRediscoverAt = 0L
 
+    /** 网络变化监听：休眠/切换 Wi-Fi 后旧 socket 已死，需要立刻重建。 */
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
     override fun onCreate() {
         super.onCreate()
 
@@ -84,6 +94,7 @@ class SyncService : Service() {
 
         // 通知渠道只需建一次，放 onStartCommand 里每次启动都会重复建（审查 R-35）。
         SyncNotifications.createChannel(this)
+        startNetworkWatch()
 
         ensurePipeline()
 
@@ -126,24 +137,28 @@ class SyncService : Service() {
             return
         }
 
-        // 不杀发送循环：循环每轮重取 [transport]，换完踢 [nudge] 唤醒它用新配置重连。
-        if (::transport.isInitialized) transport.close()
-
-        transport = newTransport
-        outbox = Outbox(
-            store = JsonlOutboxStore(
-                file = JvmTextFile(File(filesDir, ProtocolDefaults.OUTBOX_FILE).path),
-                // seq 高水位独立成文件：队列 ACK 完会被清空，高水位不能跟着消失（R-01）。
-                seqFile = JvmTextFile(File(filesDir, ProtocolDefaults.OUTBOX_SEQ_FILE).path),
+        // 不杀发送循环：循环每轮重取 [pipeline]，换完踢 [nudge] 唤醒它用新配置重连。
+        // 整条建好再原子替换、替换后才关旧连接（审查 R-56）。
+        val newPipeline = Pipeline(
+            transport = newTransport,
+            outbox = Outbox(
+                store = JsonlOutboxStore(
+                    file = JvmTextFile(File(filesDir, ProtocolDefaults.OUTBOX_FILE).path),
+                    // seq 高水位独立成文件：队列 ACK 完会被清空，高水位不能跟着消失（R-01）。
+                    seqFile = JvmTextFile(File(filesDir, ProtocolDefaults.OUTBOX_SEQ_FILE).path),
+                ),
+                extractor = ScoringCodeExtractor(),
+                dedup = dedup,
+                clock = SystemClock,
+                deviceId = deviceId,
+                route = newTransport.route,
             ),
-            extractor = ScoringCodeExtractor(),
-            dedup = dedup,
-            clock = SystemClock,
-            deviceId = deviceId,
-            route = newTransport.route,
         )
+        val old = pipeline
+        pipeline = newPipeline
         activeEndpoint = endpoint
         activePairingKey = pairingKey
+        old?.transport?.close()
         Log.i(TAG, "pipeline rebuilt: endpoint=$endpoint")
         nudge.trySend(Unit)
     }
@@ -151,7 +166,7 @@ class SyncService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(SyncNotifications.NOTIFICATION_ID, SyncNotifications.build(this))
         ensurePipeline()
-        if (!::transport.isInitialized || !::outbox.isInitialized) {
+        if (pipeline == null) {
             Log.e(TAG, "pipeline unavailable; stop service instead of running empty")
             status.publishState(STATE_STOPPED)
             stopSelf()
@@ -166,9 +181,10 @@ class SyncService : Service() {
 
     override fun onDestroy() {
         status.publishState(STATE_STOPPED)
+        stopNetworkWatch()
         drainJob?.cancel()
         sources.forEach { it.stop() }
-        if (::transport.isInitialized) transport.close()
+        pipeline?.transport?.close()
         releaseWakeLock()
         scope.coroutineContext[Job]?.cancel()
         super.onDestroy()
@@ -183,7 +199,7 @@ class SyncService : Service() {
                 scope.launch {
                     // 异常必须在这里收住：SupervisorJob 会静默吞掉，短信既没落盘也不会重试（审查 R-04）。
                     val envelope = try {
-                        outbox.ingest(raw)
+                        pipeline?.outbox?.ingest(raw)
                     } catch (e: Exception) {
                         Log.e(TAG, "ingest failed from ${source.name}: ${e.message}")
                         null
@@ -198,6 +214,31 @@ class SyncService : Service() {
         }
     }
 
+    /** 网络切换/回网时旧 socket 已是半开：就地关掉并踢醒循环重建。 */
+    private fun startNetworkWatch() {
+        if (networkCallback != null) return
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = onNetworkChanged()
+
+            override fun onLost(network: Network) = onNetworkChanged()
+        }
+        manager.registerDefaultNetworkCallback(callback)
+        networkCallback = callback
+    }
+
+    private fun stopNetworkWatch() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
+    }
+
+    private fun onNetworkChanged() {
+        Log.i(TAG, "network changed; dropping stale connection")
+        pipeline?.transport?.close()
+        nudge.trySend(Unit)
+    }
+
     /** 发送循环：连上 → 按 seq 补发 → ACK 后出队；空闲挂 [nudge]，连不上指数退避。 */
     private fun startDrainLoop() {
         if (drainJob?.isActive == true) return
@@ -206,18 +247,25 @@ class SyncService : Service() {
             var backoffMs = INITIAL_BACKOFF_MS
             var failures = 0
             while (isActive) {
-                // 捕获本轮传输实例：配置热更新会换新对象，收尾只碰自己的旧连接。
-                val t = transport
+                // 捕获本轮管道快照：配置热更新会整体换新对象，收尾只碰自己的旧组合（审查 R-56）。
+                val p = pipeline
                 var delivered = 0
                 var open = false
                 try {
-                    // 唤醒锁只覆盖本轮收发一小段；退避期不持锁，常驻 PARTIAL_WAKE_LOCK 是耗电根因。
+                    // 唤醒锁只覆盖本轮收发一小段，退避期不持锁。
                     acquireWakeLock()
-                    if (!t.isOpen()) t.connect()
-                    delivered = drainOnce(t)
-                    open = t.isOpen()
+                    if (p == null) {
+                        Log.w(TAG, "pipeline not ready, skip this round")
+                    } else {
+                        // 半开连接不靠定时重连兜底：pingInterval(60s) 无 pong 即 fail，网络回调也会就地关连接（R-55）。
+                        if (!p.transport.isOpen()) {
+                            p.transport.connect()
+                        }
+                        delivered = drainOnce(p)
+                        open = p.transport.isOpen()
+                    }
                 } catch (e: Exception) {
-                    Log.w(TAG, "drain failed (${t.name}): ${e.message}")
+                    Log.w(TAG, "drain failed (${p?.transport?.name}): ${e.message}")
                 } finally {
                     releaseWakeLock()
                     status.publishTransport(open)
@@ -246,7 +294,6 @@ class SyncService : Service() {
      * 限频 + 不持唤醒锁，桌面端没开时代价只是每两分钟几秒的 UDP 监听。
      */
     private suspend fun maybeRediscover(failures: Int) {
-        // 只有局域网 ws:// 才配用信标自愈；wss:// / 云端地址不能被局域网信标覆盖。
         val now = System.currentTimeMillis()
         if (!RediscoveryPolicy.shouldRediscover(failures, lastRediscoverAt, activeEndpoint, now)) return
         lastRediscoverAt = now
@@ -269,14 +316,17 @@ class SyncService : Service() {
             DiscoveryResult.NoDesktop -> Log.i(TAG, "auto rediscovery: no beacon heard")
             // 密钥握手失败说明信标不可信，保持现有 endpoint 不动。
             DiscoveryResult.KeyMismatch -> Log.w(TAG, "auto rediscovery: beacon rejected pairing key")
+            // 只是连不上说明信标可信但网络不通，同样保持现有 endpoint 不动。
+            DiscoveryResult.Unreachable -> Log.i(TAG, "auto rediscovery: desktop unreachable, keeping endpoint")
         }
     }
 
-    private suspend fun drainOnce(t: Transport): Int {
+    private suspend fun drainOnce(p: Pipeline): Int {
+        val t = p.transport
         var delivered = 0
         // 本轮 ACK 合并成一次落盘：逐条 ack 会让 N 条积压产生 N 次全量重写（审查 R-48）。
         val acked = ArrayList<String>()
-        val queue = outbox.pending()
+        val queue = p.outbox.pending()
         for (envelope in queue) {
             when (val result = t.send(envelope)) {
                 // 只有对端真正落地了才出队。其余情况一律留在队列里重试。
@@ -309,10 +359,12 @@ class SyncService : Service() {
             }
         }
         // 先冲出队再报数：断连 break 时已 ACK 的也必须出队，否则会被重发。
-        if (acked.isNotEmpty()) outbox.ackAll(acked)
+        if (acked.isNotEmpty()) p.outbox.ackAll(acked)
         // 出队后重新统计：用本轮快照减 delivered 会漏掉 drain 期间新入队的消息（审查 R-49）。
-        status.publishPending(outbox.pending().size)
-        if (delivered > 0) status.publishLastSynced(System.currentTimeMillis())
+        status.publishPending(p.outbox.pending().size)
+        if (delivered > 0) {
+            status.publishLastSynced(System.currentTimeMillis())
+        }
         return delivered
     }
 
@@ -357,7 +409,6 @@ class SyncService : Service() {
         private const val INITIAL_BACKOFF_MS = 2_000L
         private const val MAX_BACKOFF_MS = 60_000L
 
-        /** 唤醒锁超时兜底，卡死时自动放锁。 */
         private const val WAKE_LOCK_TIMEOUT_MS = 180_000L
 
         /** 连续被拒超过这个次数就在日志里点名，便于发现「一条毒消息」。 */

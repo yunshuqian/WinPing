@@ -15,12 +15,12 @@ const (
 	// DefaultHost 绑所有网卡。
 	DefaultHost = "0.0.0.0"
 
-	keyFile          = "pairing-key.txt"
-	keyLength        = 8
-	lockFile         = "instance.lock"
-	trayResidentFile = "tray-resident.txt"
-	portFile         = "port.txt"
-	ipcFile          = "ipc.txt"
+	keyFile            = "pairing-key.txt"
+	keyLength          = 8
+	trayResidentFile   = "tray-resident.txt"
+	portFile           = "port.txt"
+	maxConnectionsFile = "max-connections.txt"
+	ipcFile            = "ipc.txt"
 
 	// keyAlphabet 剔除 0/O/1/I/L，长度 32（256 的约数，取模无偏差）。
 	keyAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -28,30 +28,34 @@ const (
 
 // Config 桌面端配置项。
 type Config struct {
-	ListenHost       string
-	ListenPort       int
-	Path             string
-	PairingKey       string
-	ClipboardMode    string
-	HistoryPath      string
-	HistoryLimit     int
-	EnableBeacon     bool
-	BeaconPort       int
-	BeaconIntervalMs int64
+	ListenHost    string
+	ListenPort    int
+	Path          string
+	PairingKey    string
+	ClipboardMode string
+	HistoryPath   string
+	HistoryLimit  int
+	EnableBeacon  bool
+	BeaconPort    int
+	// MaxConnections 同时在线连接上限（含未鉴权），界面可调（审查 R-53(10-21)）。
+	MaxConnections int
 }
+
+// DefaultMaxConnections 默认连接上限：多台手机与重连重叠都留有余量。
+const DefaultMaxConnections = 8
 
 // DefaultConfig 协议默认配置。
 func DefaultConfig() Config {
 	return Config{
-		ListenHost:       DefaultHost,
-		ListenPort:       proto.Port,
-		Path:             proto.Path,
-		ClipboardMode:    "CODE",
-		HistoryPath:      DefaultHistoryPath(),
-		HistoryLimit:     300,
-		EnableBeacon:     true,
-		BeaconPort:       proto.BeaconPort,
-		BeaconIntervalMs: proto.BeaconIntervalMs,
+		ListenHost:     DefaultHost,
+		ListenPort:     proto.Port,
+		Path:           proto.Path,
+		ClipboardMode:  "CODE",
+		HistoryPath:    DefaultHistoryPath(),
+		HistoryLimit:   300,
+		EnableBeacon:   true,
+		BeaconPort:     proto.BeaconPort,
+		MaxConnections: DefaultMaxConnections,
 	}
 }
 
@@ -67,10 +71,12 @@ func appDir() string { return filepath.Join(homeDir(), proto.AppDir) }
 
 func DefaultHistoryPath() string      { return filepath.Join(appDir(), proto.HistoryFile) }
 func DefaultKeyPath() string          { return filepath.Join(appDir(), keyFile) }
-func DefaultLockPath() string         { return filepath.Join(appDir(), lockFile) }
 func DefaultTrayResidentPath() string { return filepath.Join(appDir(), trayResidentFile) }
 func DefaultPortPath() string         { return filepath.Join(appDir(), portFile) }
-func DefaultIpcPath() string          { return filepath.Join(appDir(), ipcFile) }
+func DefaultMaxConnectionsPath() string {
+	return filepath.Join(appDir(), maxConnectionsFile)
+}
+func DefaultIpcPath() string { return filepath.Join(appDir(), ipcFile) }
 
 // LoadPort 读取上次保存的端口；文件无效返回 0（由调用方回退默认端口）。
 func LoadPort(path string) int {
@@ -98,6 +104,34 @@ func SavePort(port int, path string) {
 	}
 	_ = os.MkdirAll(filepath.Dir(path), 0o755)
 	_ = os.WriteFile(path, []byte(strconv.Itoa(port)), 0o644)
+}
+
+// LoadMaxConnections 读取上次保存的连接上限；文件无效返回 0（由调用方回退默认值）。
+func LoadMaxConnections(path string) int {
+	if path == "" {
+		path = DefaultMaxConnectionsPath()
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n < 1 {
+		return 0
+	}
+	return n
+}
+
+// SaveMaxConnections 尽力落盘、失败不报错。
+func SaveMaxConnections(n int, path string) {
+	if n < 1 {
+		return
+	}
+	if path == "" {
+		path = DefaultMaxConnectionsPath()
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	_ = os.WriteFile(path, []byte(strconv.Itoa(n)), 0o644)
 }
 
 // LoadTrayResident 托盘常驻偏好：默认开；文件不存在/读不出也按默认。
@@ -157,7 +191,6 @@ func persistKey(path, key string) {
 	_ = os.WriteFile(path, []byte(key), 0o644)
 }
 
-// generatePairingKey 生成 8 位码；字母表长度 32，单字节取模无偏。
 func generatePairingKey() string {
 	buf := make([]byte, keyLength)
 	var b [1]byte

@@ -119,11 +119,12 @@ cd daemon; go test ./...; go vet -unsafeptr=false ./...; cd ..
 ```
 WinPing.exe [-key 密钥] [-port 8870] [-host 0.0.0.0] [-path /sms]
             [-clipboard CODE|MESSAGE] [-history 路径] [-history-limit 300]
-            [-beacon false] [-beacon-port 8871]
+            [-beacon false] [-beacon-port 8871] [-max-connections 8]
 ```
 
 密钥也可用环境变量 `WINPING_KEY` 提供。显式传入的密钥会统一落盘，之后双击启动沿用同一份。
-`-port` 只覆盖本次启动；界面里改过的端口会落盘，下次启动沿用。
+`-port` 只覆盖本次启动；界面里改过的端口会落盘，下次启动沿用。`-max-connections` 是同时在线
+的手机连接数上限（含未鉴权连接，界面里也可改并落盘）。
 
 ## 架构设计
 

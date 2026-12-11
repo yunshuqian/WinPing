@@ -5,7 +5,7 @@ import android.content.Context
 /** 同步状态写回 prefs：服务发布、界面读取（审查 R-19）；值没变不落盘。 */
 internal class SyncStatusPublisher(private val context: Context) {
 
-    /** 写入服务状态供界面读取；值没变不落盘，避免空闲期反复写闪存。 */
+    /** 值没变不落盘，避免空闲期反复写闪存。 */
     fun publishState(state: String) {
         val prefs = context.getSharedPreferences(SyncService.PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.getString(SyncService.KEY_STATE, null) == state) return

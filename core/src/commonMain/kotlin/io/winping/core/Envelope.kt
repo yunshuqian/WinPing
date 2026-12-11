@@ -5,8 +5,7 @@ import kotlinx.serialization.json.Json
 
 /**
  * 全项目唯一的 wire JSON 配置，`Envelope` / `Frame` / `Beacon` 共用。
- * `ignoreUnknownKeys = true` 刻意做前向兼容；与 schema 的 `additionalProperties: false`
- * 有意不一致 —— 契约对发送方严格、对接收方宽容。
+ * `ignoreUnknownKeys = true` 刻意做前向兼容，与 schema 的 `additionalProperties: false` 有意不一致 —— 契约对发送方严格、对接收方宽容。
  */
 internal val WIRE_JSON = Json {
     ignoreUnknownKeys = true
@@ -49,10 +48,7 @@ data class Envelope(
         /** 当前发送版本。v2 起正文可能只存在于 `sealed` 里；旧端不认 v2 会整帧拒绝、手机留队重试（审查 R-39）。 */
         const val VERSION = 2
 
-        /**
-         * 接收端认可的版本。仍收 v1（旧手机明文）：发版顺序必须先桌面后手机，
-         * 桌面升级后旧手机还能继续用；反过来新手机撞旧桌面会被拒收，不丢数据。
-         */
+        /** 接收端认可的版本。仍收 v1（旧手机明文）：发版顺序必须先桌面后手机，旧手机才能续用；新手机撞旧桌面会被拒收但不丢数据。 */
         val SUPPORTED_VERSIONS = setOf(1, VERSION)
 
         /** 正文长度上限，必须与 `protocol/envelope.schema.json` 的 `body.maxLength` 一致（R-08）。 */

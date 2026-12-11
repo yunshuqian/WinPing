@@ -129,7 +129,6 @@ func (g *DuplicateGuardSink) Deliver(e *proto.Envelope) LandResult {
 	}
 
 	result := g.delegate.Deliver(e)
-	// 落地失败不算已处理：放回 id，重试仍能正常落地。
 	if !result.OK() {
 		if el, ok := g.seen[e.Id]; ok {
 			g.order.Remove(el)

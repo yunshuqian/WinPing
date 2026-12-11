@@ -1,11 +1,20 @@
 // Package proto 是 wire 契约的 Go 侧实现，与 core 的 Envelope/Frame/Beacon 逐字段对齐。
 package proto
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
 
 const (
 	// Version 对应当前发送版本；v1 明文、v2 密文（sealed 非空）。
 	Version = 2
+
+	// VersionLegacy 是旧手机的明文版本，仍在接收白名单内（对齐 core.Envelope.SUPPORTED_VERSIONS）。
+	VersionLegacy = 1
 
 	// MaxBodyLength 与 core.Envelope.MAX_BODY_LENGTH 一致。
 	MaxBodyLength = 4096
@@ -41,4 +50,28 @@ func DecodeEnvelope(raw []byte) (*Envelope, error) {
 		return nil, err
 	}
 	return &e, nil
+}
+
+// Validate 校验 wire 字段，与 core.Envelope 的 init 块逐项对齐，杜绝「Kotlin 严、Go 松」（审查 R-54）。
+// body 上限按解封后的实际正文判：v2 的 wire body 是占位空串，真实正文在 sealed 里。
+// body 长度按 Unicode 码点计，对齐 schema 的 maxLength 口径（CJK 与 Kotlin 等价）。
+func (e *Envelope) Validate() error {
+	switch e.V {
+	case VersionLegacy, Version:
+	default:
+		return fmt.Errorf("unsupported envelope version: %d", e.V)
+	}
+	if strings.TrimSpace(e.Id) == "" {
+		return errors.New("envelope id must not be blank")
+	}
+	if e.Seq <= 0 {
+		return errors.New("seq must be positive")
+	}
+	if utf8.RuneCountInString(e.Body) > MaxBodyLength {
+		return fmt.Errorf("body too long: %d > %d", utf8.RuneCountInString(e.Body), MaxBodyLength)
+	}
+	if e.Route != RouteLan && e.Route != RouteCloud {
+		return fmt.Errorf("unsupported route: %s", e.Route)
+	}
+	return nil
 }

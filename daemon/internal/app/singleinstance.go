@@ -8,8 +8,7 @@ import (
 
 const singleMutexName = "Local\\WinPing.SingleInstance"
 
-// acquireSingleInstance 用命名互斥量取单实例锁（进程退出系统自动释放，无残留文件）。
-// 返回 release 函数与是否已存在实例。
+// acquireSingleInstance 用命名互斥量取单实例锁（进程退出系统自动释放，无残留文件），返回 release 函数与是否已存在实例。
 func acquireSingleInstance() (func(), bool) { return acquireMutex(singleMutexName) }
 
 func acquireMutex(name string) (func(), bool) {

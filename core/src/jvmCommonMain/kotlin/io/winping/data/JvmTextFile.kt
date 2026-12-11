@@ -38,10 +38,7 @@ class JvmTextFile(path: String) : TextFile {
         }
     }
 
-    /**
-     * 不支持原子移动时的退路。两次 rename 的返回值都必须检查，
-     * 否则失败时会「旧文件已删、新文件没上位」，整份数据静默清空。
-     */
+    /** 不支持原子移动时的退路。两次 rename 的返回值都必须检查，否则失败时会「旧文件已删、新文件没上位」，整份数据静默清空。 */
     private fun fallbackRename(tmp: File) {
         if (tmp.renameTo(file)) return
         file.delete()

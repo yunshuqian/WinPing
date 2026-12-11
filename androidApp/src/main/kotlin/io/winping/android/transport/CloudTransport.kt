@@ -32,7 +32,7 @@ class CloudTransport(
     override fun close() = Unit
 
     companion object {
-        /** 组装根按这个 scheme 把 endpoint 路由到本适配器。 */
+        /** 预留 scheme 标识：组装根（TransportFactory）现阶段不路由该 scheme（保存时亦拒绝），云端适配器接入后按此分派。 */
         const val SCHEME = "winping-cloud://"
     }
 }

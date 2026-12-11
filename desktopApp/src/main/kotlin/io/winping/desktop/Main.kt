@@ -22,12 +22,8 @@ import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import kotlin.system.exitProcess
 
-/**
- * 桌面 UI 入口（UI-only）：收码逻辑在 Go 守护进程，本进程只展示状态并下发操作。
- * daemon 不可达时本进程没有存在意义，直接退出。
- */
+/** 桌面 UI 入口（UI-only）：收码在 Go 守护进程，本进程只展示状态、下发操作；daemon 不可达即退出。 */
 fun main() {
-    // 首屏先确认 daemon 在，连不上说明未运行或已退出。
     val first = Ipc.snapshot()
     if (first == null) {
         println("winping: 无法连接守护进程，本进程退出")
@@ -63,7 +59,6 @@ fun main() {
         }
 
         if (dead) {
-            // daemon 已退出，UI 跟着关。
             LaunchedEffect(Unit) {
                 delay(200)
                 exitApplication()
@@ -119,6 +114,11 @@ fun main() {
                         if (err == null) refresh()
                         err
                     },
+                    onChangeMaxConnections = { n ->
+                        val err = Ipc.changeMaxConnections(n)
+                        if (err == null) refresh()
+                        err
+                    },
                     onClearHistory = {
                         Ipc.clearHistory()
                         refresh()
@@ -134,6 +134,7 @@ private fun toUiState(snap: IpcSnapshot): UiState = UiState(
     status = Strings.running(snap.listen, snap.uptimeSeconds),
     listen = snap.listen,
     port = snap.port,
+    maxConnections = snap.maxConnections,
     pairingKey = snap.pairingKey,
     entries = snap.entries,
 )
