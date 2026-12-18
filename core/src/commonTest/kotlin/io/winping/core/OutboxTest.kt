@@ -8,11 +8,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** 只依赖 [OutboxStore] / [CodeExtractor] / [Clock] 三个端口，零平台依赖。 */
 class OutboxTest {
 
     /**
-     * append 语义（不是按 id 覆盖）：真实实现是盲目追加行，测试替身必须一致，否则会掩盖 `id` 复用问题（见审查 R-33②）。
+     * append 语义（不是按 id 覆盖）：真实实现是盲目追加行，测试替身必须一致，否则会掩盖 `id` 复用问题。
      * `seqHigh` 独立于队列内容，对应真实实现的 `outbox.seq` 高水位文件。
      */
     private class InMemoryStore : OutboxStore {
@@ -67,6 +66,46 @@ class OutboxTest {
     )
 
     @Test
+    fun 持久化判重失败时不入队也不占seq() = runTest {
+        val isolatedStore = InMemoryStore()
+        val outbox = outbox(target = isolatedStore)
+        assertFailsWith<IllegalStateException> {
+            outbox.ingest(
+                RawSms("106", "验证码 111111", 1_000L),
+                beforeEnqueue = { throw IllegalStateException("state write failed") },
+            )
+        }
+        assertTrue(isolatedStore.items.isEmpty())
+        assertNotNull(outbox.ingest(RawSms("106", "验证码 111111", 1_000L)))
+    }
+
+    @Test
+    fun 队列写失败回滚外部判重后允许重放() = runTest {
+        val target = InMemoryStore()
+        val failing = FailingStore(target, failNextAppend = true)
+        val outbox = outbox(target = failing)
+        var remembered = false
+        assertFailsWith<IllegalStateException> {
+            outbox.ingest(
+                RawSms("106", "验证码 111111", 1_000L),
+                beforeEnqueue = { remembered = true },
+                rollbackEnqueue = { remembered = false },
+            )
+        }
+        assertTrue(!remembered)
+        failing.failNextAppend = false
+        assertNotNull(outbox.ingest(RawSms("106", "验证码 111111", 1_000L)))
+    }
+
+    @Test
+    fun 无验证码短信不触发判重落盘回调() = runTest {
+        val outbox = outbox()
+        var called = false
+        assertNull(outbox.ingest(RawSms("106", "普通通知", 1_000L), beforeEnqueue = { called = true }))
+        assertTrue(!called)
+    }
+
+    @Test
     fun 入队即落盘并分配递增seq() = runTest {
         val outbox = outbox()
 
@@ -102,7 +141,6 @@ class OutboxTest {
 
     @Test
     fun 队列清空后重启seq仍不归零() = runTest {
-        // R-01 的核心场景：老实现只从「尚未 ACK 的条目」反推 seq，队列全 ACK → 文件为空 → 重启 seq 归零 → id 复用 → 桌面端 key 冲突崩溃。
         val first = outbox().ingest(RawSms("106", "验证码 111111", 1_000L))!!
         outbox().ackAll(listOf(first.id))
         assertTrue(store.items.isEmpty())
@@ -124,7 +162,7 @@ class OutboxTest {
             outbox.ingest(RawSms("106", "验证码 111111", 1_000L))
         }
 
-        // 判重没有记下这条：来源重放同一条时会再试一次，而不是被静默吞掉（见审查 R-04）
+        // 判重没有记下这条：来源重放同一条时会再试一次，而不是被静默吞掉
         failing.failNextAppend = false
         val retried = outbox.ingest(RawSms("106", "验证码 111111", 1_000L))
 
@@ -201,7 +239,7 @@ class OutboxTest {
 
     @Test
     fun route由组装根按选中的传输写入() = runTest {
-        // `route` 不再由 Envelope 的默认值假定，而是由实际适配器决定（见审查 R-20）
+        // `route` 不再由 Envelope 的默认值假定，而是由实际适配器决定
         val envelope = Outbox(
             store = store,
             extractor = ScoringCodeExtractor(),

@@ -1,8 +1,5 @@
 package io.winping.core
 
-/** 核心层对外声明的端口（依赖倒置）。平台细节在适配器层补齐。 */
-
-/** 一条尚未加工的外部消息（短信 / 通知 / 收件箱条目）。 */
 data class RawSms(
     val from: String,
     val body: String,
@@ -22,7 +19,7 @@ sealed interface SendResult {
     data class Acked(val copiedMode: String = "") : SendResult
 
     /** 对端收到了但没落地（磁盘满、剪贴板被占用等）。消息必须留在队列里重试。 */
-    data class Rejected(val reason: String) : SendResult
+    data class Rejected(val reason: String, val retryable: Boolean = true) : SendResult
 
     /** 当前不可达。消息必须留在队列里稍后重试。 */
     data class Unavailable(val reason: String) : SendResult
@@ -38,7 +35,6 @@ interface Transport {
     /** 本适配器实际走的通道，写进 [Envelope.route]。由适配器自己声明。 */
     val route: String
 
-    /** 建立连接并完成鉴权，失败抛异常。 */
     suspend fun connect()
 
     suspend fun send(envelope: Envelope): SendResult
@@ -56,22 +52,19 @@ interface OutboxStore {
     suspend fun load(): List<Envelope>
     suspend fun append(envelope: Envelope)
 
-    /** 批量移除已 ACK 的信封：实现必须只做一次落盘，避免一轮补发产生 O(N²) 写放大（审查 R-48）。 */
+    /** 批量移除已 ACK 的信封：实现必须只做一次落盘，避免一轮补发产生 O(N²) 写放大。 */
     suspend fun removeAll(ids: Collection<String>)
 
-    /** 已发放过的最大 seq；从未发放过时返回 0。 */
     suspend fun loadSeq(): Long
 
     /** 推进高水位。只在信封确实落盘成功后调用。 */
     suspend fun saveSeq(seq: Long)
 }
 
-/** 时钟端口，便于测试注入固定时间。 */
 fun interface Clock {
     fun now(): Long
 }
 
-/** 验证码提取端口。实现见 [ScoringCodeExtractor]。 */
 fun interface CodeExtractor {
     fun extract(body: String): String?
 }

@@ -7,7 +7,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 /**
- * 锁定 wire 契约。schema 只是参考文档（R-07），真正可执行的约束在本测试里；
+ * 锁定 wire 契约。schema 只是参考文档，真正可执行的约束在本测试里；
  * 「文档与代码必须一致的数值」在此显式声明，改任一边须同步另一边。
  */
 class EnvelopeTest {
@@ -82,6 +82,30 @@ class EnvelopeTest {
     @Test
     fun seq必须为正() {
         assertFailsWith<IllegalArgumentException> { envelope(seq = 0) }
+    }
+
+    @Test
+    fun 星平面字符按码点计数与Go一致() {
+        Envelope(
+            id = "android-1",
+            deviceId = "android",
+            seq = 1,
+            sentAt = 1,
+            from = "106",
+            body = "😀".repeat(Envelope.MAX_BODY_LENGTH),
+            code = "123456",
+        )
+        assertFailsWith<IllegalArgumentException> {
+            Envelope(
+                id = "android-1",
+                deviceId = "android",
+                seq = 1,
+                sentAt = 1,
+                from = "106",
+                body = "😀".repeat(Envelope.MAX_BODY_LENGTH + 1),
+                code = "123456",
+            )
+        }
     }
 
     @Test

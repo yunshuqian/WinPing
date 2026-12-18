@@ -6,10 +6,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** 持久化语义的完整验证（commonTest），两端只提供 I/O 胶水。 */
 class JsonlOutboxStoreTest {
 
-    /** 内存版 TextFile，测试不用碰真实磁盘。 */
     private class FakeTextFile : TextFile {
         val lines = mutableListOf<String>()
         var rewrites = 0
@@ -27,8 +25,8 @@ class JsonlOutboxStoreTest {
         }
     }
 
-    private class Files(val queue: FakeTextFile, val seq: FakeTextFile) {
-        fun store() = JsonlOutboxStore(queue, seq)
+    private class Files(val queue: FakeTextFile, val seq: FakeTextFile, val state: FakeTextFile = FakeTextFile()) {
+        fun store() = JsonlOutboxStore(queue, seq, state)
     }
 
     private fun envelope(seq: Long, id: String = "d-$seq") = Envelope(
@@ -64,7 +62,6 @@ class JsonlOutboxStoreTest {
 
     @Test
     fun 移除未命中的id不会重写文件() = runTest {
-        // 老实现无论删没删掉都会重写一遍整份文件：队列全 ACK 完还要再空写一次（见审查 R-29）
         val files = Files(FakeTextFile(), FakeTextFile())
         val store = files.store()
         store.append(envelope(1))
@@ -80,7 +77,7 @@ class JsonlOutboxStoreTest {
 
     @Test
     fun 批量移除只重写一次文件() = runTest {
-        // R-48：N 条 ACK 合并成一次重写，否则一轮补发就是 N 次全量写
+        // N 条 ACK 合并成一次重写，避免一轮补发产生 N 次全量写。
         val files = Files(FakeTextFile(), FakeTextFile())
         val store = files.store()
         store.append(envelope(1))
@@ -108,7 +105,7 @@ class JsonlOutboxStoreTest {
 
     @Test
     fun seq高水位独立于队列内容持久化() = runTest {
-        // R-01：队列 ACK 完会被重写成空文件，高水位必须留在**另一个文件**里
+        // 队列 ACK 完后为空，高水位必须留在另一个文件里。
         val files = Files(FakeTextFile(), FakeTextFile())
         val first = files.store()
         first.append(envelope(1))
@@ -146,6 +143,57 @@ class JsonlOutboxStoreTest {
         files.seq.lines += "not-a-number"
 
         assertEquals(0L, files.store().loadSeq())
+    }
+
+    @Test
+    fun 判重与永久失败跨存储实例恢复且不改旧队列格式() = runTest {
+        val files = Files(FakeTextFile(), FakeTextFile())
+        val first = files.store()
+        val item = envelope(1)
+        first.append(item)
+        first.rememberMessage(io.winping.core.RawSms("106", item.body, 1_000L))
+        first.quarantine(item.id, "decrypt")
+
+        val second = files.store()
+        assertEquals(1, second.failedCount())
+        assertEquals(1, second.recentMessages().size)
+        assertEquals(item.body, second.recentMessages().single().body)
+        assertTrue(second.load().isEmpty())
+        assertEquals("decrypt", second.lastFailure())
+        assertEquals(1, second.retryFailed())
+        assertEquals(listOf(item.id), second.load().map { it.id })
+        assertEquals(0, second.failedCount())
+        assertEquals(0, second.discardFailed())
+    }
+
+    @Test
+    fun 丢弃永久失败后不再回到队列() = runTest {
+        val files = Files(FakeTextFile(), FakeTextFile())
+        val store = files.store()
+        store.append(envelope(1))
+        store.quarantine("d-1", "decrypt")
+        assertEquals(1, store.discardFailed())
+        assertEquals(0, store.failedCount())
+        assertEquals(0, store.retryFailed())
+    }
+
+    @Test
+    fun 重试永久失败时队列已有同id条目不重复写入() = runTest {
+        // quarantine 落失败状态后、删队列前崩溃：队列文件原条目还在，重试不能写成两份
+        val files = Files(FakeTextFile(), FakeTextFile())
+        val first = files.store()
+        val item = envelope(1)
+        first.append(item)
+        first.quarantine(item.id, "decrypt")
+        files.queue.lines += Envelope.encode(item) // 模拟崩溃残留
+
+        val second = files.store()
+        assertTrue(second.load().isEmpty()) // 失败状态仍把它挡在可见队列外
+        assertEquals(1, second.retryFailed())
+
+        assertEquals(listOf(item.id), second.load().map { it.id })
+        assertEquals(1, EnvelopeLines.decodeAll(files.queue.lines).count { it.id == item.id })
+        assertEquals(0, second.failedCount())
     }
 
     @Test

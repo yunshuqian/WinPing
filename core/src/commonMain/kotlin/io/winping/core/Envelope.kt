@@ -35,23 +35,23 @@ data class Envelope(
         require(v in SUPPORTED_VERSIONS) { "unsupported envelope version: $v" }
         require(id.isNotBlank()) { "envelope id must not be blank" }
         require(seq > 0) { "seq must be positive" }
-        require(body.length <= MAX_BODY_LENGTH) {
-            "body too long: ${body.length} > $MAX_BODY_LENGTH"
+        require(body.codePointCount(0, body.length) <= MAX_BODY_LENGTH) {
+            "body too long: ${body.codePointCount(0, body.length)} > $MAX_BODY_LENGTH"
         }
-        // 与 schema 的 `route: enum [lan, cloud]` 对齐（审查 R-07）。
+        // 与 schema 的 `route: enum [lan, cloud]` 对齐。
         require(route == ROUTE_LAN || route == ROUTE_CLOUD) {
             "unsupported route: $route"
         }
     }
 
     companion object {
-        /** 当前发送版本。v2 起正文可能只存在于 `sealed` 里；旧端不认 v2 会整帧拒绝、手机留队重试（审查 R-39）。 */
+        /** 当前发送版本。v2 起正文可能只存在于 `sealed` 里；旧端不认 v2 会整帧拒绝、手机留队重试。 */
         const val VERSION = 2
 
         /** 接收端认可的版本。仍收 v1（旧手机明文）：发版顺序必须先桌面后手机，旧手机才能续用；新手机撞旧桌面会被拒收但不丢数据。 */
         val SUPPORTED_VERSIONS = setOf(1, VERSION)
 
-        /** 正文长度上限，必须与 `protocol/envelope.schema.json` 的 `body.maxLength` 一致（R-08）。 */
+        /** 正文长度上限，必须与 `protocol/envelope.schema.json` 的 `body.maxLength` 一致。 */
         const val MAX_BODY_LENGTH = 4096
 
         /** 消息实际走的传输适配器，仅用于可观测性。 */

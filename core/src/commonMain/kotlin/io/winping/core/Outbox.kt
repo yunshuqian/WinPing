@@ -13,18 +13,22 @@ class Outbox(
     private val dedup: Deduplicator,
     private val clock: Clock,
     private val deviceId: String,
-    /** 本设备实际使用的传输通道，由组装根按选定的适配器给出；仅用于可观测性。 */
     private val route: String = Envelope.ROUTE_LAN,
 ) {
     private val mutex = Mutex()
     private var nextSeq: Long = UNINITIALIZED
 
     /** 加工一条原始消息并入队；被判重或不是验证码短信时返回 null。 */
-    suspend fun ingest(raw: RawSms): Envelope? = mutex.withLock {
+    suspend fun ingest(
+        raw: RawSms,
+        beforeEnqueue: (suspend () -> Unit)? = null,
+        rollbackEnqueue: (suspend () -> Unit)? = null,
+    ): Envelope? = mutex.withLock {
         if (dedup.contains(raw)) return@withLock null
 
         // 只收验证码短信：提不出码的通知/营销直接丢弃，不占 seq、不落盘、不上桌面。
         val code = extractor.extract(raw.body) ?: return@withLock null
+        beforeEnqueue?.invoke()
 
         val seq = allocateSeq()
         val envelope = Envelope(
@@ -37,20 +41,24 @@ class Outbox(
             code = code,
             route = route,
         )
-        // 顺序即正确性：先落盘、再推进 seq、最后记判重（R-01 / R-04）。
-        store.append(envelope)
-        nextSeq = seq
-        store.saveSeq(seq)
-        dedup.remember(raw)
+        // 顺序即正确性：先落盘、再推进 seq、最后记判重。
+        try {
+            store.append(envelope)
+            nextSeq = seq
+            store.saveSeq(seq)
+            dedup.remember(raw)
+        } catch (e: Exception) {
+            // 已通过 contains 的新消息没有旧记录；只回滚 beforeEnqueue 本次写入，失败重放不会被吞。
+            rollbackEnqueue?.invoke()
+            throw e
+        }
         envelope
     }
 
-    /** 待发送列表，按 seq 升序。 */
     suspend fun pending(): List<Envelope> = mutex.withLock {
         store.load().sortedBy { it.seq }
     }
 
-    /** 对端确认落地后批量移除；一轮 drain 的 ACK 合并成一次重写。 */
     suspend fun ackAll(ids: Collection<String>): Unit = mutex.withLock {
         store.removeAll(ids)
     }

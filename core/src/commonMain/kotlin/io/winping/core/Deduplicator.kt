@@ -14,14 +14,14 @@ class Deduplicator(
     private val capacity: Int = DEFAULT_CAPACITY,
     private val clock: Clock = SystemClock,
 ) {
-    /** 结构化 key，避免拼接分隔符歧义。 */
     private data class Key(val from: String, val body: String)
 
     private val seen = LinkedHashMap<Key, Long>(capacity, 0.75f, true)
     private val mutex = Mutex()
+    private var restored = false
 
-    /** 只查询，不改变「已处理」状态。 */
     suspend fun contains(raw: RawSms): Boolean = mutex.withLock {
+        restoreIfNeeded()
         val now = clock.now()
         evictExpired(now)
         seen.containsKey(Key(raw.from, raw.body))
@@ -29,15 +29,24 @@ class Deduplicator(
 
     /** 标记为已处理。调用方必须确认这条消息已经安全落地后再调。 */
     suspend fun remember(raw: RawSms): Unit = mutex.withLock {
+        restoreIfNeeded()
         val now = clock.now()
         evictExpired(now)
         seen[Key(raw.from, raw.body)] = now
-        while (seen.size > capacity) {
-            val iterator = seen.entries.iterator()
-            if (!iterator.hasNext()) break
-            iterator.next()
-            iterator.remove()
-        }
+        trim()
+    }
+
+    /** 从手机待发队列恢复判重，避免进程重启后同短信以新 seq 再次复制。 */
+    suspend fun restore(rawMessages: Collection<RawSms>): Unit = mutex.withLock {
+        rawMessages.forEach { seen[Key(it.from, it.body)] = it.receivedAt }
+        evictExpired(clock.now())
+        trim()
+        restored = true
+    }
+
+    private suspend fun restoreIfNeeded() {
+        if (restored) return
+        restored = true
     }
 
     private fun evictExpired(now: Long) {
@@ -45,6 +54,15 @@ class Deduplicator(
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (now - entry.value > windowMs) iterator.remove()
+        }
+    }
+
+    private fun trim() {
+        while (seen.size > capacity) {
+            val iterator = seen.entries.iterator()
+            if (!iterator.hasNext()) break
+            iterator.next()
+            iterator.remove()
         }
     }
 

@@ -38,6 +38,10 @@ sealed class Frame {
         val stored: Boolean,
         /** 桌面端实际复制的内容类型（CODE / MESSAGE），仅作可观测性回传。 */
         val mode: String = "",
+        /** 缺省 true 兼容旧桌面；false 表示当前配置下重试无意义，手机应保留并暂停自动发送。 */
+        val retryable: Boolean = true,
+        /** 固定机器可读原因，不含短信内容、验证码或完整号码。 */
+        val reason: String = "",
     ) : Frame()
 
     // 刻意不设 ping / pong 帧：两端都不发起，属死协议面。保活由 OkHttp pingInterval 与 TCP keepalive 承担。
