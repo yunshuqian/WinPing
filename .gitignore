@@ -75,7 +75,7 @@ output/
 .DS_Store
 Thumbs.db
 desktop.ini
-
+.trae
 
 # ─── 机器相关配置 ─────────────────────────────────────
 # AGP 生成，写死了本机 SDK 路径

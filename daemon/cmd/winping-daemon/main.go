@@ -88,6 +88,10 @@ func buildConfig(args map[string]string) (app.Config, error) {
 			cfg.BeaconPort = n
 		}
 	}
+	// 无值开关 -autostart 解析为 true；显式 -autostart false 可关闭静默模式。
+	if v := args["autostart"]; v != "" {
+		cfg.AutoStart = v == "true"
+	}
 
 	return cfg, nil
 }

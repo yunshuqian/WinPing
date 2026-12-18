@@ -17,6 +17,10 @@ import (
 func Serve(cfg Config) int {
 	release, dup := acquireSingleInstance()
 	if dup {
+		// 自启时已有实例在跑则静默退出，不叫窗口也不弹框。
+		if cfg.AutoStart {
+			return 0
+		}
 		// 双击已在运行的 exe 时把窗口叫出来，而不是弹一个「已在运行」的框。
 		if !requestShow() {
 			showMessageBox("WinPing 已在运行", "检测到已有实例正在运行，本次启动退出。")
@@ -29,14 +33,23 @@ func Serve(cfg Config) int {
 
 	d, err := NewDaemon(cfg, log)
 	if err != nil {
+		if cfg.AutoStart {
+			log("startup: " + err.Error())
+			return 1
+		}
 		showMessageBox("WinPing 启动失败", err.Error())
 		return 1
 	}
 	if err := d.Start(); err != nil {
-		showMessageBox(
-			"端口被占用",
-			fmt.Sprintf("监听 %s:%d 失败：%s\n请关闭占用该端口的程序后重试，或修改监听端口。", cfg.ListenHost, cfg.ListenPort, err.Error()),
+		body := fmt.Sprintf(
+			"监听 %s:%d 失败：%s\n请关闭占用该端口的程序后重试，或修改监听端口。",
+			cfg.ListenHost, cfg.ListenPort, err.Error(),
 		)
+		if cfg.AutoStart {
+			log("startup: " + body)
+			return 1
+		}
+		showMessageBox("端口被占用", body)
 		return 1
 	}
 

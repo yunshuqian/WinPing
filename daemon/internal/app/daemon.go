@@ -335,6 +335,8 @@ func (d *Daemon) Run() {
 	}
 
 	exe := executablePath()
+	// 旧版自启值没有 -autostart，启动时补齐，下次开机即静默运行。
+	upgradeAutoStartCommand(exe, d.log)
 	var tray *Tray
 	tray = NewTray(TrayCallbacks{
 		OnShowWindow:      d.launchUI,
@@ -346,8 +348,10 @@ func (d *Daemon) Run() {
 	d.listenLanded(func(seq int64) { ipcSrv.NotifyLanded(seq) })
 
 	go tray.Start()
-	// 启动即拉起 UI，保留「双击见窗」体验；关窗后只剩本守护进程常驻托盘。
-	d.launchUI()
+	// 手动启动即拉起 UI，保留「双击见窗」体验；开机自启只留托盘后台运行。
+	if !d.cfg.AutoStart {
+		d.launchUI()
+	}
 
 	<-done
 	tray.Exit()

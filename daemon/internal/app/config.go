@@ -39,6 +39,8 @@ type Config struct {
 	BeaconPort    int
 	// MaxConnections 同时在线连接上限（含未鉴权），界面可调）。
 	MaxConnections int
+	// AutoStart 本次由开机自启拉起（-autostart）：静默启动，不拉起 UI、不弹错误对话框。
+	AutoStart bool
 }
 
 // DefaultMaxConnections 默认连接上限：多台手机与重连重叠都留有余量。
