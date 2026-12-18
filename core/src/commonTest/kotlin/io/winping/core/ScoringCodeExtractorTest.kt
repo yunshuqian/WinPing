@@ -4,7 +4,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
-/** 候选打分的各条规则可单独断言。跑在 commonTest，两端共用的实现都被验证。 */
 class ScoringCodeExtractorTest {
 
     private val extractor = ScoringCodeExtractor()
@@ -41,19 +40,18 @@ class ScoringCodeExtractorTest {
 
     @Test
     fun 空格分隔的三位分组也会被拼接() {
-        // 空格分隔的 123 456 是真实存在的验证码排版，与「100 268」这种无关数字对无法区分，于是**刻意保留**：只在「两组各三位数字」之间拼接（见审查 R-32）。
+        // 空格分隔的 123 456 是真实存在的验证码排版，与「100 268」这种无关数字对无法区分，于是**刻意保留**：只在「两组各三位数字」之间拼接。
         assertEquals("123456", extractor.extract("您的验证码是 123 456"))
     }
 
     @Test
     fun 日期不会被拼成伪候选() {
-        // 老实现把「夹在数字之间的分隔符」一律删掉，2024-03-18 会被拼成 20240318，凭空造出 8 位候选污染打分（见审查 R-32）。
         assertNull(extractor.extract("订单日期 2024-03-18，请注意查收"))
     }
 
     @Test
     fun 无关键词的短文本兜底() {
-        // 6 位 + 开门见山：位置 2.0 + 位数 3.0 = 5.0，高于阈值 4.0，留出安全余量（见审查 R-33①）
+        // 6 位 + 开门见山：位置 2.0 + 位数 3.0 = 5.0，高于阈值 4.0，留出安全余量
         assertEquals("739153", extractor.extract("739153"))
     }
 

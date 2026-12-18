@@ -6,7 +6,6 @@ package io.winping.core
  */
 expect fun systemTimeMillis(): Long
 
-/** 默认时钟实现。 */
 object SystemClock : Clock {
     override fun now(): Long = systemTimeMillis()
 }

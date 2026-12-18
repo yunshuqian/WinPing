@@ -11,7 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** wire 契约守卫：schema 必须跟得上 `Envelope` 的字段与常量，防止再次漂移（审查 R-47）。 */
+/** wire 契约守卫：schema 必须跟得上 `Envelope` 的字段与常量，防止再次漂移。 */
 class EnvelopeSchemaTest {
 
     private val schema: JsonObject = Json.parseToJsonElement(schemaFile().readText()).jsonObject

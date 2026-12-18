@@ -89,7 +89,7 @@ object Ipc {
         return if (resp.ok) null else resp.error
     }
 
-    /** 改连接上限：成功返回 null，失败返回原因（审查 R-53(10-21)）。 */
+    /** 改连接上限：成功返回 null，失败返回原因）。 */
     fun changeMaxConnections(n: Int): String? {
         val resp = request("change_max_connections", mapOf("maxConnections" to JsonPrimitive(n)))
             ?: return "守护进程未响应"

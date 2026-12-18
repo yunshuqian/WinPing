@@ -34,7 +34,6 @@ class EncryptedTransportTest {
         }
     }
 
-    /** 只替换敏感字段，便于断言「先封装、再交给适配器」。 */
     private object FakeSealer : Sealer {
         override fun seal(envelope: Envelope): Envelope =
             envelope.copy(body = "", code = null, sealed = "cipher-${envelope.seq}")

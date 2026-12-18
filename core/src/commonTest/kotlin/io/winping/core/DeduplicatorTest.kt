@@ -6,8 +6,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * 判重拆「查询 / 标记」两步：调用方把落盘夹在中间，落盘失败时判重不生效可重放（R-04）。
- * 时间一律来自注入的 [Clock]（R-31②）。
+ * 时间一律来自注入的 [Clock]。
  */
 class DeduplicatorTest {
 
@@ -51,7 +50,6 @@ class DeduplicatorTest {
         val clock = Tick(1_000L)
         val dedup = Deduplicator(windowMs = 60_000, clock = clock)
 
-        // 消息自带的时间戳很旧，但「现在」还早 —— 老实现用消息时间戳当 now，会把窗口判反。
         assertTrue(admit(dedup, raw(at = 999_999_999_999L)))
         clock.now = 70_000L
         assertTrue(admit(dedup, raw(at = 999_999_999_999L)))
@@ -86,7 +84,7 @@ class DeduplicatorTest {
 
     @Test
     fun 容量为一的边界不会立刻淘汰刚插入的条目() = runTest {
-        // 审查 R-31① 曾判断「capacity=1 时会立刻淘汰刚插入项」，实测并非如此：先插入、再按「超出容量」裁剪，容量 1 恰好保留一条。这条用例把边界钉住。
+        // 容量 1 恰好保留最新一条，先插入再裁剪，不会立即淘汰刚插入项。
         val dedup = Deduplicator(windowMs = Long.MAX_VALUE, capacity = 1, clock = Tick())
 
         assertTrue(admit(dedup, raw(body = "1")))
@@ -96,7 +94,7 @@ class DeduplicatorTest {
     @Test
     fun 同文重发会被吞掉这是有意的取舍() = runTest {
         // 产品语义：用户连点两次「获取验证码」、两条短信正文一字不差时，第二条被判重丢掉。
-        // 判重发生在业务加工之前，拿不到服务端一次性口令，只能按「发件人 + 正文」收敛（见审查 R-31③）。
+        // 判重发生在业务加工之前，拿不到服务端一次性口令，只能按「发件人 + 正文」收敛。
         val dedup = Deduplicator(clock = Tick())
 
         assertTrue(admit(dedup, raw(body = "验证码 888888")))

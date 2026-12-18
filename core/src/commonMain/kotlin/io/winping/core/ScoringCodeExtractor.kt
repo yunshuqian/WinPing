@@ -232,7 +232,7 @@ class ScoringCodeExtractor(
                 append(if (ch in FULL_WIDTH_ZERO..FULL_WIDTH_NINE) '0' + (ch - FULL_WIDTH_ZERO) else ch)
             }
         }
-        // 只拼等长分组（123-456 / 4471 2288）；拆所有分隔符会把日期、电话拼成伪候选（R-32）。
+        // 只拼等长分组（123-456 / 4471 2288）；拆所有分隔符会把日期、电话拼成伪候选。
         return SEPARATED_QUARTET.replace(SEPARATED_TRIPLET.replace(fullWidth, "$1$2"), "$1$2")
     }
 

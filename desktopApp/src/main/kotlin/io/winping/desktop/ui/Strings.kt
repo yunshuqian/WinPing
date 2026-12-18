@@ -27,7 +27,7 @@ object Strings {
 
     fun portChangeFailed(reason: String): String = "无法改用该端口：$reason"
 
-    /** 运行中修改连接上限的对话框（审查 R-53(10-21)）。 */
+    /** 运行中修改连接上限的对话框）。 */
     const val MAX_CONN_EDIT_TITLE = "修改最大连接数"
     const val MAX_CONN_EDIT_LABEL = "上限"
     const val MAX_CONN_EDIT_HINT = "同时在线的手机连接数上限（含未鉴权连接），改完立即生效并记住；多台手机或频繁重连时可调大。"
