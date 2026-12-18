@@ -3,6 +3,7 @@ package sink
 
 import (
 	"container/list"
+	"strings"
 	"sync"
 
 	"winping/daemon/internal/proto"
@@ -26,7 +27,8 @@ type Sink interface {
 	Deliver(e *proto.Envelope) LandResult
 }
 
-// CompositeSink 依次调用多个落地器，全部失败才算失败；有 copied=true 的结果优先。
+// CompositeSink 要求剪贴板与历史全部成功；任一失败都不能让手机出队。
+// 历史不是剪贴板的降级：本项目核心承诺是验证码已复制到电脑。
 type CompositeSink struct {
 	sinks []Sink
 	log   func(string)
@@ -46,9 +48,8 @@ func (c *CompositeSink) Deliver(e *proto.Envelope) LandResult {
 		return failed("no sink configured")
 	}
 
-	var clipboardResult, fallback *LandResult
-	firstError := ""
-
+	var result LandResult
+	var firstError string
 	for _, s := range c.sinks {
 		r := s.Deliver(e)
 		if !r.OK() {
@@ -58,30 +59,17 @@ func (c *CompositeSink) Deliver(e *proto.Envelope) LandResult {
 			c.log("sink/" + s.Name() + " failed: " + r.Error)
 			continue
 		}
-		rr := r
-		fallback = &rr
-		if r.Copied && clipboardResult == nil {
-			cp := r
-			clipboardResult = &cp
+		if r.Copied {
+			result = r
 		}
 	}
-
-	var result LandResult
-	switch {
-	case clipboardResult != nil:
-		result = *clipboardResult
-	case fallback != nil:
-		result = *fallback
-	default:
-		if firstError == "" {
-			firstError = "all sinks failed"
-		}
-		result = failed(firstError)
+	if firstError != "" {
+		return failed(firstError)
 	}
-
-	// 有码却没复制：ACK 仍会让手机出队，必须留痕。
-	if result.OK() && clipboardResult == nil && e.Code != nil && *e.Code != "" {
-		c.log("sink/composite: no sink reported copied=true (mode=" + result.Mode + "); ACK stored=true will dequeue a message that never reached the clipboard")
+	// 无验证码时剪贴板按约定不复制（LandResult{}），全部 Sink 无错即成功出队；有码未被复制才算失败。
+	needsCopy := e.Code != nil && strings.TrimSpace(*e.Code) != ""
+	if needsCopy && !result.Copied {
+		return failed("clipboard: no sink copied the verification code")
 	}
 	return result
 }

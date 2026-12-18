@@ -52,9 +52,9 @@ func DecodeEnvelope(raw []byte) (*Envelope, error) {
 	return &e, nil
 }
 
-// Validate 校验 wire 字段，与 core.Envelope 的 init 块逐项对齐，杜绝「Kotlin 严、Go 松」（审查 R-54）。
+// Validate 校验 wire 字段，与 core.Envelope 的 init 块逐项对齐，杜绝「Kotlin 严、Go 松」。
 // body 上限按解封后的实际正文判：v2 的 wire body 是占位空串，真实正文在 sealed 里。
-// body 长度按 Unicode 码点计，对齐 schema 的 maxLength 口径（CJK 与 Kotlin 等价）。
+// body 上限按 Unicode 码点计；Kotlin 同用 codePointCount，覆盖 BMP 与星平面字符。
 func (e *Envelope) Validate() error {
 	switch e.V {
 	case VersionLegacy, Version:

@@ -244,7 +244,7 @@ func (d *Daemon) SetTrayResident(enabled bool) {
 	SaveTrayResident(enabled, "")
 }
 
-// SetMaxConnections 调整连接上限并落盘，重启后沿用（审查 R-53(10-21)）。
+// SetMaxConnections 调整连接上限并落盘，重启后沿用。
 func (d *Daemon) SetMaxConnections(n int) error {
 	if n < 1 {
 		return errInvalidMaxConnections

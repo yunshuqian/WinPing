@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -72,7 +73,8 @@ func dialTestConn(t *testing.T, addr string) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, "ws://"+addr+proto.Path, nil)
+	endpoint := (&url.URL{Scheme: "ws", Host: addr, Path: proto.Path}).String()
+	conn, _, err := websocket.Dial(ctx, endpoint, nil)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -240,7 +242,37 @@ func TestSmsSealedRoundTrip(t *testing.T) {
 	}
 }
 
-// TestSmsInvalidEnvelopeIsRejected 非法 wire 字段必须回 stored=false 且不落地（审查 R-54）。
+type failingSink struct{ copied bool }
+
+func (f failingSink) Name() string { return "clipboard" }
+func (f failingSink) Deliver(*proto.Envelope) sink.LandResult {
+	if f.copied {
+		return sink.LandResult{Copied: true, Mode: "CODE"}
+	}
+	return sink.LandResult{Error: "clipboard occupied"}
+}
+
+func TestClipboardFailureIsRetryableAndDoesNotStore(t *testing.T) {
+	sealer, err := crypto.NewSealer(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer("127.0.0.1", 0, proto.Path, 8, testKey, sealer, failingSink{}, nil, nil)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop(context.Background())
+	conn := dialTestConn(t, srv.Addr().String())
+	writeText(t, conn, `{"type":"auth","key":"`+testKey+`","deviceId":"phone-1"}`)
+	readFrameType(t, conn)
+	writeText(t, conn, string(sealedSmsFrame(t, sealer, "msg-copy", "123456", "test message")))
+	f := readFrameType(t, conn)
+	if f["stored"] != false || f["retryable"] != true {
+		t.Fatalf("clipboard failure must be retryable and not stored: %v", f)
+	}
+}
+
+// TestSmsInvalidEnvelopeIsRejected 非法 wire 字段必须回 stored=false 且不落地。
 func TestSmsInvalidEnvelopeIsRejected(t *testing.T) {
 	cases := []struct {
 		name string
@@ -269,6 +301,9 @@ func TestSmsInvalidEnvelopeIsRejected(t *testing.T) {
 			if f["stored"] != false {
 				t.Fatalf("expected stored=false for invalid envelope, got %v", f)
 			}
+			if f["retryable"] != false || f["reason"] != "invalid_envelope" {
+				t.Fatalf("invalid envelope must be a permanent rejection, got %v", f)
+			}
 			if got := mem.last(); got != nil {
 				t.Fatalf("invalid envelope must not reach sink, got %+v", got)
 			}
@@ -276,7 +311,7 @@ func TestSmsInvalidEnvelopeIsRejected(t *testing.T) {
 	}
 }
 
-// TestStopClosesActiveConnections Stop 必须显式关掉在途 WebSocket 并回 StatusGoingAway（审查 R-57）。
+// TestStopClosesActiveConnections Stop 必须显式关掉在途 WebSocket 并回 StatusGoingAway。
 func TestStopClosesActiveConnections(t *testing.T) {
 	sealer, err := crypto.NewSealer(testKey)
 	if err != nil {
@@ -305,7 +340,7 @@ func TestStopClosesActiveConnections(t *testing.T) {
 	}
 }
 
-// TestPeerPresenceSuppressedAfterStop 已停服务的旧连接不得回吐在线状态（换端口跨代串扰，审查 R-57）。
+// TestPeerPresenceSuppressedAfterStop 已停服务的旧连接不得回吐在线状态，避免换端口跨代串扰。
 func TestPeerPresenceSuppressedAfterStop(t *testing.T) {
 	sealer, err := crypto.NewSealer(testKey)
 	if err != nil {
@@ -330,7 +365,7 @@ func TestPeerPresenceSuppressedAfterStop(t *testing.T) {
 	}
 }
 
-// TestConnectionLimit 超过上限的连接立刻被拒（StatusTryAgainLater）（审查 R-53(10-21)）。
+// TestConnectionLimit 超过上限的连接立刻被拒（StatusTryAgainLater））。
 func TestConnectionLimit(t *testing.T) {
 	srv, _ := startTestServerWithLimit(t, 1)
 	conn1 := dialTestConn(t, srv.Addr().String())

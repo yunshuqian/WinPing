@@ -23,10 +23,12 @@ type authErrFrame struct {
 }
 
 type ackFrame struct {
-	Type   string `json:"type"`
-	Id     string `json:"id"`
-	Stored bool   `json:"stored"`
-	Mode   string `json:"mode"`
+	Type      string `json:"type"`
+	Id        string `json:"id"`
+	Stored    bool   `json:"stored"`
+	Mode      string `json:"mode"`
+	Retryable bool   `json:"retryable"`
+	Reason    string `json:"reason"`
 }
 
 func EncodeAuthOk(session string) ([]byte, error) {
@@ -37,8 +39,13 @@ func EncodeAuthErr(reason string) ([]byte, error) {
 	return json.Marshal(authErrFrame{Type: TypeAuthErr, Reason: reason})
 }
 
+// EncodeAck 缺省 retryable=true 保持旧手机兼容；永久协议错误显式传 false。
 func EncodeAck(id string, stored bool, mode string) ([]byte, error) {
-	return json.Marshal(ackFrame{Type: TypeAck, Id: id, Stored: stored, Mode: mode})
+	return EncodeAckResult(id, stored, mode, true, "")
+}
+
+func EncodeAckResult(id string, stored bool, mode string, retryable bool, reason string) ([]byte, error) {
+	return json.Marshal(ackFrame{Type: TypeAck, Id: id, Stored: stored, Mode: mode, Retryable: retryable, Reason: reason})
 }
 
 // AuthFrame 是手机发起握手的帧数据。

@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	// DefaultHost 绑所有网卡。
-	DefaultHost = "0.0.0.0"
+	// DefaultHost 同时监听 IPv4 与 IPv6；不再只绑 IPv4 通配地址。
+	DefaultHost = ""
 
 	keyFile            = "pairing-key.txt"
 	keyLength          = 8
@@ -37,7 +37,7 @@ type Config struct {
 	HistoryLimit  int
 	EnableBeacon  bool
 	BeaconPort    int
-	// MaxConnections 同时在线连接上限（含未鉴权），界面可调（审查 R-53(10-21)）。
+	// MaxConnections 同时在线连接上限（含未鉴权），界面可调）。
 	MaxConnections int
 }
 

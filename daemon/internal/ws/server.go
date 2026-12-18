@@ -43,7 +43,7 @@ type Server struct {
 	sink sink.Sink
 	log  func(string)
 
-	// 鉴权摘要与解封密钥需原子一起换（刷新密钥）；连接集合与上限同锁（审查 R-57 / R-53(10-21)）。
+	// 鉴权摘要与解封密钥需原子一起换（刷新密钥）；连接集合与上限同锁）。
 	mu             sync.Mutex
 	sealer         *crypto.Sealer
 	expectedDigest [32]byte
@@ -113,7 +113,7 @@ func (s *Server) Addr() net.Addr {
 
 // Start 绑定并启动。端口占用等绑定失败直接返回错误，不静默降级。
 func (s *Server) Start() error {
-	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", s.host, s.port))
+	ln, err := net.Listen("tcp", listenAddress(s.host, s.port))
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func (s *Server) Start() error {
 }
 
 // Stop 关闭监听与全部 WebSocket（含 hijack 连接，StatusGoingAway 通知对端）。
-// 停后抑制在线状态回调：换端口时旧连接收尾不再打扰新代服务的信标节奏（审查 R-57）。
+// 停后抑制在线状态回调：换端口时旧连接收尾不再打扰新代服务的信标节奏。
 func (s *Server) Stop(ctx context.Context) {
 	s.mu.Lock()
 	s.stopped = true
@@ -150,7 +150,7 @@ func (s *Server) Stop(ctx context.Context) {
 	}
 }
 
-// SetMaxConnections 运行中调整连接上限，只影响新连接（审查 R-53(10-21)）。
+// SetMaxConnections 运行中调整连接上限，只影响新连接）。
 func (s *Server) SetMaxConnections(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -174,11 +174,16 @@ func (s *Server) untrackConn(conn *websocket.Conn) {
 	delete(s.conns, conn)
 }
 
-// isStopped 在线状态回调前必查：已停服务的旧连接不再回吐到 daemon（审查 R-57）。
+// isStopped 在线状态回调前必查：已停服务的旧连接不再回吐到 daemon。
 func (s *Server) isStopped() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.stopped
+}
+
+// listenAddress 正确拼接 IPv6 Zone ID，空 host 使用双栈通配监听。
+func listenAddress(host string, port int) string {
+	return net.JoinHostPort(host, fmt.Sprintf("%d", port))
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -206,7 +211,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	conn.SetReadLimit(maxFrameChars)
 
-	// 心跳兜底：断网/走开的手机留下半开连接会永远占坑、把真手机挡在上限外（审查 R-53(10-21)）。
+	// 心跳兜底：断网/走开的手机留下半开连接会永远占坑、把真手机挡在上限外）。
 	// Ping 必须与 handler 的 Read 循环并行（pong 靠 Read 读回，见 coder/websocket 文档）。
 	keepCtx, stopKeep := context.WithCancel(r.Context())
 	defer stopKeep()
@@ -294,15 +299,15 @@ func (s *Server) handleSms(conn *websocket.Conn, ctx context.Context, sess *sess
 	env := sms.Envelope
 	if err := s.unseal(env); err != nil {
 		s.log("transport/lan: unseal failed: " + err.Error())
-		b, _ := proto.EncodeAck(env.Id, false, "")
+		b, _ := proto.EncodeAckResult(env.Id, false, "", false, "decrypt")
 		s.send(conn, ctx, b)
 		return
 	}
 
-	// wire 字段校验与 core.Envelope.init 对称；非法信封回 stored=false 不落地（审查 R-54）。
+	// wire 字段校验与 core.Envelope.init 对称；非法信封回 stored=false 不落地。
 	if err := env.Validate(); err != nil {
 		s.log("transport/lan: invalid envelope: " + err.Error())
-		b, _ := proto.EncodeAck(env.Id, false, "")
+		b, _ := proto.EncodeAckResult(env.Id, false, "", false, "invalid_envelope")
 		s.send(conn, ctx, b)
 		return
 	}
@@ -326,7 +331,7 @@ func (s *Server) handleSms(conn *websocket.Conn, ctx context.Context, sess *sess
 		s.log("transport/lan: deliver failed: " + result.Error)
 	}
 
-	b, _ := proto.EncodeAck(env.Id, result.OK(), result.Mode)
+	b, _ := proto.EncodeAckResult(env.Id, result.OK(), result.Mode, true, "delivery_retryable")
 	s.send(conn, ctx, b)
 }
 
