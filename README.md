@@ -30,7 +30,7 @@
 
 桌面端是**双进程**：`WinPing.exe` 是 Go 编写的常驻守护进程（托盘、收码、剪贴板、历史记录、
 端口监听、单实例保护），`WinPingUI.exe` 是 Compose 界面进程，由守护进程启动时一并拉起。
-整个目录约 136MB（守护进程单文件 7.4MB + 界面 app image 约 128MB）；守护进程是原生二进制、
+整个目录体积以当次构建为准（守护进程单文件 7.4MB + 界面 app image 约 128MB）；守护进程是原生二进制、
 不挂 JVM，托盘态仅驻留约 20MB。界面进程已内含 jlink 裁剪过的 JVM，不需要另装 Java。
 
 ## 首次配对
@@ -42,12 +42,13 @@
    - 「授权通知使用权」——跳到系统设置允许 WinPing。**这是部分 ROM 唯一的采集路径，不授权会收不到码**。
 3. **填配对密钥**：桌面窗口里那 8 位，两端口令必须完全一致。
 4. **填桌面端地址**：密钥非空后可点「自动发现桌面端」自动填入；也可手动填
-   `ws://<电脑局域网 IP>:8870`（明文 `ws://` 只允许私有网段 `10./172.16-31./192.168.`，
+   `ws://<电脑局域网 IP>:8870`（明文 `ws://` 只允许私有网段 `10./172.16-31./192.168.` 与 IPv6 ULA/链路本地，
    `127.0.0.1` 会被拒绝）。
-5. 点「保存并启动同步」，状态出现「已连上桌面端」即配对成功。
+5. 点「保存并启动同步」，状态出现「已连上桌面端」即配对成功。支持 IPv4 私有地址、IPv6 ULA 与带 Zone 的链路本地地址，例如 `ws://[fd00::5]:8870`、`ws://[fe80::5%17]:8870`。
+   `ws://` 与 `wss://` 都只允许局域网目标；`.local` 域名解析到公网或混合公网地址时同样拒绝。
 
-升级时**先升桌面、再升手机**：桌面兼容旧手机的 v1 明文；反向升级不会丢数据，
-但新手机的消息会被旧桌面拒收，同步中断到桌面升级为止。
+升级时**先升桌面、再升手机**：桌面兼容旧手机的 v1 明文，旧手机按缺省 `retryable=true`
+处理新 ACK；反向升级不会静默丢数据，但新手机的消息可能被旧桌面拒收，IPv6 自动发现也要求两端均升级。
 
 ## 日常使用
 
@@ -59,6 +60,9 @@
   （或重新点一次自动发现）。启动时端口被占用同样会弹窗要求换端口。
 - 历史区点「清空历史」并确认后，桌面端保存的验证码记录会被删除，不可撤销。
 - 手机端停止同步后，已收短信仍在队列里，下次启动继续补发。
+- 剪贴板或历史任一落地失败都不会成功出队；恢复后自动重试。解封失败、非法信封等永久协议错误会
+  暂停自动重发，界面显示原因，可手动重试或经确认丢弃；修改配对配置后自动重试保留消息。
+- 判重记录保存在手机私有目录，进程重启后仍用于阻止新鲜窗口内的旧验证码再次复制。
 
 ## 数据与隐私
 
@@ -69,6 +73,7 @@
 | 监听端口 | `%USERPROFILE%\.winping\port.txt`（界面改过的端口，下次启动沿用） |
 | 托盘偏好 | `%USERPROFILE%\.winping\tray-resident.txt`（单实例锁用系统命名互斥量，不落文件） |
 | 手机待发队列 | 应用私有目录 `outbox.jsonl` / `outbox.seq` |
+| 手机判重与永久失败 | 应用私有目录 `sync-state.json`（含失败原始信封；仅本机保存，可重试或经确认丢弃） |
 
 - 全程不经过任何服务器，配对密钥本身不上网；短信正文与验证码加密后传输（AES-256-GCM，
   密钥由配对密钥经 HKDF-SHA256 派生）。
@@ -93,7 +98,7 @@
 .\gradlew.bat :androidApp:assembleRelease
 
 # 桌面守护进程（Go，原生二进制；-H=windowsgui 去掉控制台窗口，-s -w 去掉符号与调试信息）
-go build -ldflags "-H=windowsgui -s -w" -o output\windows\WinPing\WinPing.exe .\daemon\cmd\winping-daemon
+go build -C daemon -ldflags "-H=windowsgui -s -w" -o ..\output\windows\WinPing\WinPing.exe .\cmd\winping-daemon
 
 # 桌面界面 app image（Compose）
 .\gradlew.bat :desktopApp:createDistributable
@@ -104,12 +109,13 @@ go build -ldflags "-H=windowsgui -s -w" -o output\windows\WinPing\WinPing.exe .\
 需同时含守护进程 `WinPing.exe` 与界面 `WinPingUI.exe`（及其 `app/`、`runtime/`）——守护进程靠
 **同目录相邻的 `WinPingUI.exe`** 拉起界面，二者缺一不可。
 
-质量检查（CI 跑同一套，见 [ci.yml](.github/workflows/ci.yml)）：
+质量检查（CI 同时覆盖 Kotlin/Android 与 Windows 原生 Go，见 [ci.yml](.github/workflows/ci.yml)）：
 
 ```powershell
-.\gradlew.bat ktlintCheck :core:jvmTest :desktopApp:test :androidApp:testDebugUnitTest
-# Go 守护进程侧测试与静态检查
-cd daemon; go test ./...; go vet -unsafeptr=false ./...; cd ..
+.\gradlew.bat ktlintCheck :core:jvmTest :androidApp:testDebugUnitTest
+# Go 守护进程侧测试与静态检查（Windows 原生环境）
+go test -C daemon ./...
+go vet -C daemon ./...
 ```
 
 ### 桌面端可选启动参数
@@ -117,7 +123,7 @@ cd daemon; go test ./...; go vet -unsafeptr=false ./...; cd ..
 默认值即可用，调试或多实例场景才需要：
 
 ```
-WinPing.exe [-key 密钥] [-port 8870] [-host 0.0.0.0] [-path /sms]
+WinPing.exe [-key 密钥] [-port 8870] [-host 双栈通配地址] [-path /sms]
             [-clipboard CODE|MESSAGE] [-history 路径] [-history-limit 300]
             [-beacon false] [-beacon-port 8871] [-max-connections 8]
 ```
@@ -153,7 +159,7 @@ WinPing/
 │   └── data/      EnvelopeLines  JsonlOutboxStore  TextFile
 ├── androidApp/    Android 应用（Compose Material 3）
 │   ├── source/    SmsBroadcastSource  InboxPollSource  NotificationSmsSource
-│   ├── transport/ WebSocketTransport  TransportFactory  CloudTransport（预留）
+│   ├── transport/ WebSocketTransport  TransportFactory
 │   ├── discovery/ BeaconDiscovery
 │   ├── config/    EndpointPolicy
 │   ├── ui/        ConfigScreen
@@ -198,7 +204,7 @@ Compose 界面（desktopApp）只在需要看历史、改配置时被拉起，�
                             │ Envelope
 ┌───────────────────────────▼─────────────────────────────┐
 │ 出站适配器     androidApp/transport   daemon/internal/    │
-│   WebSocketTransport   CloudTransport(预留)              │
+│   WebSocketTransport              │
 │   ws 服务端   ClipboardSink   HistorySink（Go 实现）      │
 └─────────────────────────────────────────────────────────┘
 ```
@@ -263,7 +269,7 @@ Compose 界面（desktopApp）只在需要看历史、改配置时被拉起，�
   wire 格式为 `Base64(nonce || ciphertext)`。
 - 统一入口（所有环境）：手机端任何 `Transport` 都会被
   `core/commonMain/.../EncryptedTransport.kt` 包裹，`send()` 一律 `seal()` 后再交给具体适配器。
-  `WebSocketTransport` 与未来的 `CloudTransport` 都不持有 `Sealer`，只搬运密文；
+  当前 `WebSocketTransport` 与未来云端适配器都不持有 `Sealer`，只搬运密文；
   新增传输只要实现 `Transport`，加密自动生效，不需要在适配器里再写一遍。
 - 调用点：手机 `EncryptedTransport.send()` 封装；桌面守护进程 `daemon/internal/ws` 的 `unseal()` 解封。
   `Sink` 与历史文件只看到明文，密文不落盘。
@@ -277,14 +283,14 @@ Compose 界面（desktopApp）只在需要看历史、改配置时被拉起，�
 
 #### 3.3 控制帧与投递语义
 
-`core/protocol/Frame.kt` 是唯一的帧定义，两端共用。
+Kotlin 的 `io.winping.protocol.Frame` 与 Go 的 `daemon/internal/proto/frame.go` 是跨语言帧定义，由测试约束对齐。
 
 | 方向 | 帧 | 说明 |
 |---|---|---|
 | 手机→PC | `{"type":"auth","key":"…","deviceId":"…"}` | 配对密钥鉴权，常量时间比较 |
 | PC→手机 | `{"type":"auth_ok","session":"…"}` / `{"type":"auth_err","reason":"…"}` | |
 | 手机→PC | `{"type":"sms","envelope":{…}}` | |
-| PC→手机 | `{"type":"ack","id":"…","stored":true,"mode":"CODE"}` | 落地后才回 ACK；`mode` 是实际复制的内容类型（`CODE` / `MESSAGE`，**空串表示未复制**） |
+| PC→手机 | `{"type":"ack","id":"…","stored":true,"mode":"CODE","retryable":true,"reason":""}` | 剪贴板与历史均成功才回 ACK；永久协议拒绝使用 `retryable=false` 与机器可读原因 |
 
 **没有 ping / pong 帧**：两端都不发起的控制帧是死协议面，保活由 OkHttp `pingInterval` 与 TCP
 keepalive 承担。
@@ -293,8 +299,8 @@ keepalive 承担。
 "连不上"同样对待——消息留在队列里重试，绝不因为"发出去了"就出队。一轮 ACK 会在循环结束后
 批量出队、只重写一次 outbox 文件。
 
-**无验证码的短信不复制**（也不回退复制整条正文），但仍回 `stored=true` + `mode=""`：手机端出队，
-历史文件照常记录这条短信。是否复制由信封里的 `code` 决定，桌面端不做二次提取（ADR-001）。
+**无验证码的短信不复制，也不写历史**，但仍回 `stored=true` + `mode=""` 让旧手机出队。
+手机当前在入队前丢弃无码短信，桌面端不做二次提取（ADR-001）。
 
 #### 3.4 采集新鲜度与判重
 
@@ -323,7 +329,7 @@ keepalive 承担。
   "服务端/客户端"写死进核心。
 - **后果**：可以用同一套 conformance 测试跑两个适配器。`TransportFactory` 是唯一的分叉点：
   `ws://` / `wss://` 走 `WebSocketTransport`；`winping-cloud://` 是预留点，当前保存校验与组装根
-  都会拒绝，待 `CloudTransport` 实现后再接回。换传输不改 `core`，也不改其它适配器。
+  都会拒绝；待未来项目明确启动并新增云端适配器后再接回。换传输不改 `core`，也不改其它适配器。
   所有适配器都会被 `EncryptedTransport` 包裹，云端接回后自动获得与局域网相同的端到端加密。
 
 #### ADR-003 不引入第三方框架与中间件
@@ -372,15 +378,17 @@ keepalive 承担。
 
 ### 6. 安全边界
 
-- 局域网：配对密钥（PSK）+ `MessageDigest.isEqual` 常量时间比较，全程不联网。
+- 局域网：配对密钥（PSK）+ Go `subtle.ConstantTimeCompare` 常量时间比较，业务数据不经过云端。
 - 发现只认握手：UDP 信标谁都能伪造，`BeaconDiscovery` 只返回**用配对密钥握手成功**的桌面端；
   界面「自动发现」与 `SyncService` 自动重发现走同一条 `discoverMatching()`，只有握手通过才改 endpoint。
 - 明文目标：保存前由 `EndpointPolicy` 做三层判定 —— scheme 白名单、回环拦截、明文 `ws://` 只放行
   RFC 1918 与 `.local`。组装根再按 scheme 兜底一次：未知 scheme 直接拒绝并保留原管道
   （`TransportFactory` 返回 `null`）。
-- 端到端加密与版本兼容窗口见 §3.2。
+- 端到端加密与版本兼容窗口见 §3.2。剪贴板与历史均成功才回成功 ACK；剪贴板失败但历史成功也保留待发，永久协议错误由手机暂停自动重发并提供人工处理。
 - `seq` + `id` 的设计让中转服务不需要理解短信内容就能存储转发，配合加密可以做到"中转不可读"。
 - 桌面端单实例锁 + 端口占用弹窗：不允许静默失败，也不允许残留实例占着端口。
+- 剪贴板与历史均成功才回成功 ACK；永久协议错误由手机暂停自动重发并提供人工处理。
+- 长期项目约定见 [agent/项目约定.md](agent/项目约定.md)。长期项目约定见 [agent/项目约定.md](agent/项目约定.md)。
 
 ## 许可证
 
