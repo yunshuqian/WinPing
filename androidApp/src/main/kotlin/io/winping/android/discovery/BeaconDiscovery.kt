@@ -13,6 +13,11 @@ import java.net.InetSocketAddress
 import java.net.SocketAddress
 import java.net.SocketTimeoutException
 
+internal fun endpointForHost(host: String, port: Int, path: String): String {
+    val formattedHost = if (host.contains(':')) "[$host]" else host
+    return "ws://$formattedHost:$port$path"
+}
+
 /** 按密钥匹配桌面端的发现结果：区分「没人广播」「连不上」与「有桌面端但密钥都对不上」。 */
 sealed interface DiscoveryResult {
     data class Found(val endpoint: String) : DiscoveryResult
@@ -26,7 +31,7 @@ sealed interface DiscoveryResult {
 }
 
 /**
- * 局域网自动发现：按需监听桌面端 UDP 信标，收到可信信标即返回（审查 R-10）。
+ * 局域网自动发现：按需监听桌面端 UDP 信标，收到可信信标即返回。
  * 主机取数据报源地址，不采信载荷里的 `host` —— 桌面端绑 0.0.0.0，照着通配地址连不上。
  */
 class BeaconDiscovery(
@@ -44,7 +49,6 @@ class BeaconDiscovery(
             var sawKeyReject = false
             val matched = try {
                 listen { endpoint ->
-                    // 同一台设备会反复广播，只试一次握手。
                     if (!probed.add(endpoint)) {
                         false
                     } else {
@@ -68,17 +72,13 @@ class BeaconDiscovery(
             when {
                 matched != null -> DiscoveryResult.Found(matched)
                 probed.isEmpty() -> DiscoveryResult.NoDesktop
-                // 有对端可达并明确拒了密钥：改配置才有意义。
                 sawKeyReject -> DiscoveryResult.KeyMismatch
-                // 听到信标但都连不上是网络/防火墙问题，提示改密钥会误导排查（进度-10-26 §七.3）。
                 else -> DiscoveryResult.Unreachable
             }
         }
 
-    /** 单次握手探活的结果：命中 / 密钥被拒 / 根本连不上，三分对应完全不同的排查方向。 */
     private enum class Probe { Matched, KeyRejected, Unreachable }
 
-    /** 单次握手探活：鉴权帧被拒会立刻失败，超时多半是防火墙/不同网段。 */
     private suspend fun authenticates(endpoint: String, pairingKey: String, deviceId: String): Probe {
         val transport = WebSocketTransport(endpoint, pairingKey, deviceId, authTimeoutMs = PROBE_TIMEOUT_MS)
         return try {
@@ -87,19 +87,16 @@ class BeaconDiscovery(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // 超时/拒连/异常一律归不可达，不误判成密钥错。
             if (e is KeyRejectedException) Probe.KeyRejected else Probe.Unreachable
         } finally {
             transport.close()
         }
     }
 
-    /** 收信标：每个**新**地址交给 [accept] 判定，命中即返回。 */
     private suspend fun listen(accept: suspend (String) -> Boolean): String? {
         // 必须绑到信标端口：绑随机端口收不到发往 8871 的广播。
         DatagramSocket(null as SocketAddress?).use { socket ->
             socket.reuseAddress = true
-            // 单次 receive 的超时，只为让循环能定期回头检查总超时。
             socket.soTimeout = POLL_TIMEOUT_MS
             socket.bind(InetSocketAddress(port))
 
@@ -132,7 +129,7 @@ class BeaconDiscovery(
         if (beacon.app != ProtocolDefaults.APP_ID) return null
 
         val host = packet.address?.hostAddress ?: return null
-        return "ws://$host:${beacon.port}${beacon.path}"
+        return endpointForHost(host, beacon.port, beacon.path)
     }
 
     private companion object {

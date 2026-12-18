@@ -6,7 +6,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** 端点校验回归网：scheme 白名单、回环拦截、明文私有网段（审查 R-40 / R-42）。 */
+/** 端点校验回归网：scheme 白名单、回环拦截、明文私有网段。 */
 class EndpointPolicyTest {
 
     @Test
@@ -21,7 +21,7 @@ class EndpointPolicyTest {
         assertEquals(Check.OK, EndpointPolicy.check("ws://10.0.0.2:8870"))
         assertEquals(Check.OK, EndpointPolicy.check("ws://172.16.0.9:8870"))
         assertEquals(Check.OK, EndpointPolicy.check("ws://172.31.255.1:8870"))
-        assertEquals(Check.OK, EndpointPolicy.check("ws://desktop.local:8870"))
+        assertEquals(Check.OK, EndpointPolicy.check("ws://[fd12:3456:789a::5]:8870"))
     }
 
     @Test
@@ -40,14 +40,27 @@ class EndpointPolicyTest {
     }
 
     @Test
-    fun `wss 不受私有网段限制`() {
-        assertEquals(Check.OK, EndpointPolicy.check("wss://example.com:8870"))
+    fun `wss 同样只允许局域网`() {
+        assertEquals(Check.NOT_PRIVATE, EndpointPolicy.check("wss://example.com:8870"))
+        assertEquals(Check.OK, EndpointPolicy.check("wss://[fd12:3456:789a::5]:8870"))
+        assertEquals(Check.OK, EndpointPolicy.check("wss://[fe80::1%25wlan0]:8870"))
         assertEquals(Check.UNSUPPORTED, EndpointPolicy.check("wss://"))
+    }
+
+    fun `IPv6 局域网地址按字节判定`() {
+        assertEquals(Check.OK, EndpointPolicy.check("ws://[fc00::1]:8870"))
+        assertEquals(Check.OK, EndpointPolicy.check("ws://[fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:8870"))
+        assertEquals(Check.NOT_PRIVATE, EndpointPolicy.check("ws://[fe00::1]:8870"))
+        assertEquals(Check.NOT_PRIVATE, EndpointPolicy.check("ws://[2001:4860:4860::8888]:8870"))
+        assertEquals(Check.NOT_PRIVATE, EndpointPolicy.check("ws://[fe80::1]:8870"))
+        assertEquals(Check.OK, EndpointPolicy.check("ws://[fe80::1%25wlan0]:8870"))
+        assertEquals(Check.NOT_PRIVATE, EndpointPolicy.check("ws://[::ffff:8.8.8.8]:8870"))
+        assertEquals(Check.OK, EndpointPolicy.check("ws://[::ffff:192.168.1.2]:8870"))
     }
 
     @Test
     fun `云端与未知 scheme`() {
-        assertEquals(Check.CLOUD_NOT_READY, EndpointPolicy.check("winping-cloud://abc"))
+        assertEquals(Check.UNSUPPORTED, EndpointPolicy.check("winping-cloud://abc"))
         assertEquals(Check.UNSUPPORTED, EndpointPolicy.check("http://192.168.1.2:8870"))
         assertEquals(Check.UNSUPPORTED, EndpointPolicy.check("192.168.1.2:8870"))
     }
@@ -59,11 +72,19 @@ class EndpointPolicyTest {
     }
 
     @Test
-    fun `明文目标只认 RFC1918 与 local 域名`() {
-        assertTrue(EndpointPolicy.cleartextTargetAllowed("ws://192.168.0.1:8870"))
-        assertTrue(EndpointPolicy.cleartextTargetAllowed("ws://nas.local:8870"))
-        assertFalse(EndpointPolicy.cleartextTargetAllowed("ws://192.168.0.256:8870"))
-        assertFalse(EndpointPolicy.cleartextTargetAllowed("ws://192.168.0:8870"))
-        assertFalse(EndpointPolicy.cleartextTargetAllowed("ws://router.lan:8870"))
+    fun `目标只认局域网与可解析的 local 域名`() {
+        assertTrue(EndpointPolicy.localTargetAllowed("ws://192.168.0.1:8870"))
+        assertTrue(EndpointPolicy.localTargetAllowed("ws://[fd00::1]:8870"))
+        assertTrue(EndpointPolicy.localTargetAllowed("ws://nas.local:8870") { listOf(java.net.InetAddress.getByName("fd00::2")) })
+        assertFalse(EndpointPolicy.localTargetAllowed("ws://nas.local:8870") { listOf(java.net.InetAddress.getByName("8.8.8.8")) })
+        assertFalse(
+            EndpointPolicy.localTargetAllowed("ws://nas.local:8870") {
+                listOf(java.net.InetAddress.getByName("fd00::2"), java.net.InetAddress.getByName("2001:db8::2"))
+            },
+        )
+        assertFalse(EndpointPolicy.localTargetAllowed("ws://192.168.0.256:8870"))
+        assertFalse(EndpointPolicy.localTargetAllowed("ws://192.168.0:8870"))
+        assertFalse(EndpointPolicy.localTargetAllowed("ws://router.lan:8870"))
+        assertFalse(EndpointPolicy.localTargetAllowed("ws://nonexistent-winping-host.local:8870"))
     }
 }

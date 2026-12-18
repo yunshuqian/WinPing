@@ -68,6 +68,8 @@ internal fun ConfigScreen(
     serviceRunning: Boolean,
     transportConnected: Boolean,
     pendingCount: Int,
+    failedCount: Int,
+    failureReason: String,
     lastSyncedAt: Long,
     smsPermissionsGranted: Boolean,
     notificationAccessGranted: Boolean,
@@ -77,6 +79,8 @@ internal fun ConfigScreen(
     onRequestPermissions: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onStopService: () -> Unit,
+    onRetryFailed: () -> Unit,
+    onDiscardFailed: () -> Unit,
     onToggleHideRecents: (Boolean) -> Unit,
 ) {
     var endpoint by rememberSaveable { mutableStateOf(initialEndpoint) }
@@ -89,6 +93,23 @@ internal fun ConfigScreen(
     var discovering by remember { mutableStateOf(false) }
     var discoverFeedback by remember { mutableStateOf<String?>(null) }
     var keyMismatch by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text(stringResource(R.string.title_discard_failed)) },
+            text = { Text(stringResource(R.string.desc_discard_failed)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDiscardFailed()
+                    confirmDiscard = false
+                }) { Text(stringResource(R.string.action_discard_failed)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscard = false }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
     // 协程里回填文案时不能调 @Composable 的 stringResource，先在这里取好。
     val discoveredText = stringResource(R.string.feedback_discovered)
     val discoverNoneText = stringResource(R.string.feedback_discover_none)
@@ -137,7 +158,6 @@ internal fun ConfigScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // 自动发现：按需监听桌面端 UDP 信标，只接受能用当前密钥握手的桌面端（审查 R-10）。
             OutlinedButton(
                 onClick = {
                     discovering = true
@@ -243,7 +263,6 @@ internal fun ConfigScreen(
                 Text(stringResource(R.string.action_notification_access))
             }
 
-            // 后台卡片开关：只影响最近任务列表的可见性，不影响同步服务本身。
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -269,7 +288,6 @@ internal fun ConfigScreen(
                 Switch(checked = hideRecents, onCheckedChange = onToggleHideRecents)
             }
 
-            // 四态一览：服务 / 传输 / 短信权限 / 通知使用权（审查 R-19）。
             StatusRow(
                 ok = serviceRunning,
                 okText = stringResource(R.string.status_service_running),
@@ -291,13 +309,24 @@ internal fun ConfigScreen(
                 badText = stringResource(R.string.status_notification_access_missing),
             )
 
-            // 被对端永久拒绝的消息会长期留在这，是「收得到短信、验证码不同步」的唯一线索（审查 R-13）。
             if (pendingCount > 0) {
                 Text(
                     text = stringResource(R.string.status_pending, pendingCount),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.secondary,
                 )
+            }
+
+            if (failedCount > 0) {
+                Text(
+                    text = stringResource(R.string.status_failed, failedCount, failureReason),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = onRetryFailed) { Text(stringResource(R.string.action_retry_failed)) }
+                    OutlinedButton(onClick = { confirmDiscard = true }) { Text(stringResource(R.string.action_discard_failed)) }
+                }
             }
 
             if (lastSyncedAt > 0) {

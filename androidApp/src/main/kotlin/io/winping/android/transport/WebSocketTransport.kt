@@ -1,6 +1,7 @@
 package io.winping.android.transport
 
 import android.util.Log
+import io.winping.android.config.EndpointPolicy
 import io.winping.core.Envelope
 import io.winping.core.ProtocolDefaults
 import io.winping.core.SendResult
@@ -41,15 +42,19 @@ class WebSocketTransport(
     override val route: String = Envelope.ROUTE_LAN
 
     /**
-     * 复用进程级 client：每个 OkHttpClient 自带连接池与 Dispatcher 线程池，
-     * 逐 transport 新建会在配置重建/探活时累积线程与连接（审查 R-44）。
+     * 逐 transport 新建会在配置重建/探活时累积线程与连接。
      */
     private val client: OkHttpClient = LanHttpClient.shared
 
     private val open = AtomicBoolean(false)
 
-    /** 对端 ACK 的最小载体。 */
-    private data class Ack(val stored: Boolean, val mode: String)
+    private data class Ack(
+        val stored: Boolean,
+        val mode: String,
+        val retryable: Boolean = true,
+        val reason: String = "",
+        val unavailable: Boolean = false,
+    )
 
     @Volatile
     private var socket: WebSocket? = null
@@ -57,13 +62,12 @@ class WebSocketTransport(
     @Volatile
     private var authResult: CompletableDeferred<Boolean> = CompletableDeferred()
 
-    /** 区分「密钥被拒」与「根本连不上」：两者的排查方向完全不同。 */
     @Volatile
     private var authRejected = false
 
     /**
      * 连接代数，每次 [connect] 自增：旧 socket 的回调可能在途，
-     * 用它判定归属，防止误 complete 新连接的 [authResult]（审查 R-16）。
+     * 用它判定归属，防止误 complete 新连接的 [authResult]。
      */
     @Volatile
     private var generation: Int = 0
@@ -103,9 +107,9 @@ class WebSocketTransport(
 
         // 三种结果语义互斥，杜绝"发成功了但没落地"被当成成功。
         return when {
-            ack == null -> SendResult.Unavailable("ack timeout")
+            ack == null || ack.unavailable -> SendResult.Unavailable(ack?.reason ?: "ack timeout")
             ack.stored -> SendResult.Acked(copiedMode = ack.mode)
-            else -> SendResult.Rejected("peer did not store message")
+            else -> SendResult.Rejected(ack.reason.ifBlank { "peer did not store message" }, retryable = ack.retryable)
         }
     }
 
@@ -124,7 +128,7 @@ class WebSocketTransport(
         }
         for (id in pendingAcks.keys.toList()) {
             // 以「未落地」收尾让调用方留队重试；不能用 cancel()，那会抛 CancellationException 掀翻调用方协程。
-            pendingAcks.remove(id)?.complete(Ack(stored = false, mode = ""))
+            pendingAcks.remove(id)?.complete(Ack(stored = false, mode = "", reason = reason, unavailable = true))
         }
         if (reason.isNotEmpty() && !authResult.isCompleted) {
             authResult.complete(false)
@@ -133,7 +137,6 @@ class WebSocketTransport(
 
     private inner class Listener(private val gen: Int) : WebSocketListener() {
 
-        /** 代数对不上 = 上一个连接的回调，一律丢弃（审查 R-16）。 */
         private fun stale(): Boolean = gen != generation
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -145,7 +148,7 @@ class WebSocketTransport(
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (stale()) return
             val frame = runCatching { Protocol.decode(text) }.getOrElse { cause ->
-                // 解码错误要留日志，不能静默吞掉（审查 R-12）；只记帧长，绝不记正文 —— 正文里有验证码原文。
+                // 解码错误要留日志，不能静默吞掉；只记帧长，绝不记正文 —— 正文里有验证码原文。
                 Log.w(TAG, "drop undecodable frame (${text.length}ch): ${cause.message}")
                 return
             }
@@ -158,9 +161,15 @@ class WebSocketTransport(
                 }
                 is Frame.Ack -> {
                     pendingAcks.remove(frame.id)
-                        ?.complete(Ack(stored = frame.stored, mode = frame.mode))
+                        ?.complete(
+                            Ack(
+                                stored = frame.stored,
+                                mode = frame.mode,
+                                retryable = frame.retryable,
+                                reason = frame.reason,
+                            ),
+                        )
                 }
-                // 未知帧忽略以向前兼容，但记一笔 —— 协议对不上时唯一的线索。
                 else -> Log.i(TAG, "ignore unsupported frame: ${frame::class.simpleName}")
             }
         }
@@ -183,7 +192,6 @@ class WebSocketTransport(
     }
 
     private companion object {
-        /** 与通知监听来源、前台服务共用 TAG（审查 R-25）。 */
         const val TAG = ProtocolDefaults.LOG_TAG
 
         const val AUTH_TIMEOUT_MS = 10_000L
@@ -199,6 +207,15 @@ class WebSocketTransport(
 internal object LanHttpClient {
     val shared: OkHttpClient = OkHttpClient.Builder()
         // 心跳仅兜底探活（断链靠 ACK 超时发现），60s 足够；太频在空闲期白耗电。
+        .dns(object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<java.net.InetAddress> {
+                val addresses = okhttp3.Dns.SYSTEM.lookup(hostname)
+                if (addresses.isEmpty() || addresses.any { !EndpointPolicy.isLocalInetAddress(it) }) {
+                    throw java.net.UnknownHostException("not a local network address")
+                }
+                return addresses
+            }
+        })
         .pingInterval(60, TimeUnit.SECONDS)
         // 短信连接靠 ACK 判断存活，读超时必须关闭，否则长空闲会被 OkHttp 误杀。
         .readTimeout(0, TimeUnit.MILLISECONDS)

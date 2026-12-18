@@ -1,54 +1,90 @@
 package io.winping.android.config
 
+import java.net.IDN
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URI
 
-/** 端点校验策略：scheme 白名单、回环拦截、明文只放行私有网段（审查 R-40 / R-42）。 */
+/** 仅允许显式局域网端点；ws/wss 同样受限，IPv6 按实际字节判定而非文本前缀。 */
 internal object EndpointPolicy {
 
-    enum class Check { OK, BLANK, LOOPBACK, NOT_PRIVATE, CLOUD_NOT_READY, UNSUPPORTED }
+    enum class Check { OK, BLANK, LOOPBACK, NOT_PRIVATE, UNSUPPORTED }
 
-    /** 保存前校验：只接受 ws:// / wss://；`winping-cloud://` 尚未实现时明确拒绝，未知 scheme 一律不落盘。 */
     fun check(endpoint: String): Check {
         if (endpoint.isBlank()) return Check.BLANK
-        val host = runCatching { URI(endpoint).host }.getOrNull()
-        return when {
-            endpoint.startsWith("ws://") -> when {
-                host.isNullOrBlank() -> Check.UNSUPPORTED
-                isLoopbackHost(host) -> Check.LOOPBACK
-                !cleartextTargetAllowed(endpoint) -> Check.NOT_PRIVATE
-                else -> Check.OK
-            }
-
-            endpoint.startsWith("wss://") ->
-                if (host.isNullOrBlank()) Check.UNSUPPORTED else Check.OK
-
-            endpoint.startsWith("winping-cloud://") -> Check.CLOUD_NOT_READY
-            else -> Check.UNSUPPORTED
-        }
+        val uri = parse(endpoint) ?: return Check.UNSUPPORTED
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return Check.UNSUPPORTED
+        if (isLoopbackHost(host)) return Check.LOOPBACK
+        return if (localTargetAllowed(uri)) Check.OK else Check.NOT_PRIVATE
     }
 
-    /** 手机上 `127.0.0.1` / `localhost` 指向手机自身，不是桌面端。 */
+    /** 供传输适配器复用；域名必须解析后全为局域网地址，不能只凭后缀放行。 */
+    fun localTargetAllowed(
+        endpoint: String,
+        resolve: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
+    ): Boolean {
+        val uri = parse(endpoint) ?: return false
+        return localTargetAllowed(uri, resolve)
+    }
+
     fun isLoopbackHost(host: String): Boolean {
-        if (host.equals("localhost", ignoreCase = true)) return true
-        if (host == "::1" || host == "[::1]") return true
-        return host.substringBefore('.').toIntOrNull() == 127
+        val normalized = host.removePrefix("[").removeSuffix("]").substringBefore('%')
+        if (normalized.equals("localhost", ignoreCase = true)) return true
+        val address = literalAddress(normalized) ?: return false
+        return address.isLoopbackAddress
     }
 
-    /**
-     * 明文目标校验：只在 scheme 为 `ws://` 时调用。`network-security-config` 不支持 CIDR，只能代码把关；
-     * 回环已在外层拒绝，这里放行 RFC 1918 私有网段与 `.local`。
-     */
-    fun cleartextTargetAllowed(endpoint: String): Boolean {
-        val host = runCatching { URI(endpoint).host }.getOrNull() ?: return false
-        if (host.endsWith(".local", ignoreCase = true)) return true
+    private fun localTargetAllowed(uri: URI): Boolean = localTargetAllowed(uri) {
+        InetAddress.getAllByName(it).toList()
+    }
 
-        val octets = host.split('.')
-        if (octets.size != 4) return false
-        val nums = octets.map { it.toIntOrNull() ?: return false }
-        if (nums.any { it !in 0..255 }) return false
-        val (a, b) = nums
-        return a == 10 ||
-            (a == 172 && b in 16..31) ||
-            (a == 192 && b == 168)
+    private fun localTargetAllowed(uri: URI, resolve: (String) -> List<InetAddress>): Boolean {
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return false
+        val zone = host.substringAfter('%', "").takeIf { it.isNotBlank() }
+        val normalized = host.removePrefix("[").removeSuffix("]").substringBefore('%')
+        literalAddress(normalized)?.let { address ->
+            return isLocalAddress(address) && (address !is Inet6Address || !address.isLinkLocalAddress || zone != null)
+        }
+        if (!host.endsWith(".local", ignoreCase = true)) return false
+        val asciiHost = runCatching { IDN.toASCII(host) }.getOrNull() ?: return false
+        val addresses = runCatching { resolve(asciiHost) }.getOrNull() ?: return false
+        return addresses.isNotEmpty() && addresses.all(::isLocalAddress)
+    }
+
+    private fun parse(endpoint: String): URI? {
+        val uri = runCatching { URI(endpoint) }.getOrNull() ?: return null
+        if (uri.scheme !in setOf("ws", "wss") || uri.userInfo != null || uri.query != null || uri.fragment != null) return null
+        if (uri.port < -1 || uri.port == 0 || (uri.port == -1 && endpoint.substringAfter(uri.scheme + "://").endsWith(":"))) return null
+        return uri
+    }
+
+    private fun literalAddress(host: String): InetAddress? {
+        if (!host.contains(':') && host.any { !it.isDigit() && it != '.' }) return null
+        return runCatching { InetAddress.getByName(host) }.getOrNull()
+    }
+
+    internal fun isLocalInetAddress(address: InetAddress): Boolean = isLocalAddress(address)
+
+    private fun isLocalAddress(address: InetAddress): Boolean {
+        if (address.isLoopbackAddress || address.isAnyLocalAddress || address.isMulticastAddress) return false
+        val bytes = address.address
+        if (address is Inet6Address) {
+            if (address.isIPv4CompatibleAddress || isIpv4Mapped(bytes)) {
+                return isPrivateIpv4(bytes.copyOfRange(12, 16))
+            }
+            // ULA fc00::/7 与链路本地 fe80::/10；链路本地必须带接口 Zone ID。
+            return (bytes[0].toInt() and 0xfe) == 0xfc || address.isLinkLocalAddress
+        }
+        return isPrivateIpv4(bytes)
+    }
+
+    private fun isIpv4Mapped(bytes: ByteArray): Boolean =
+        bytes.copyOfRange(0, 10).all { it == 0.toByte() } && bytes[10] == 0xff.toByte() && bytes[11] == 0xff.toByte()
+
+    private fun isPrivateIpv4(bytes: ByteArray): Boolean {
+        if (bytes.size != 4) return false
+        val a = bytes[0].toInt() and 0xff
+        val b = bytes[1].toInt() and 0xff
+        return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
     }
 }

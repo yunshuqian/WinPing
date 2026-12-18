@@ -44,7 +44,12 @@
     <string name="feedback_stopped">同步服务已停止；已收短信仍留在队列里，下次启动会继续补发</string>
     <string name="feedback_endpoint_blank">请填桌面端的局域网地址，或点「自动发现桌面端」</string>
     <string name="feedback_endpoint_loopback">127.0.0.1 / localhost 指向手机自己：请填桌面端的局域网 IP</string>
-    <string name="feedback_endpoint_not_private">明文 ws:// 只允许连私有地址（10./172.16-31./192.168.）：请填桌面端的局域网 IP</string>
+    <string name="feedback_endpoint_not_private">ws:// 与 wss:// 只允许局域网地址：IPv4 私有网段、IPv6 ULA/链路本地，或解析到这些地址的 .local 域名</string>
     <string name="feedback_endpoint_unsupported">地址格式不支持：只填桌面端的 ws:// 或 wss:// 地址</string>
-    <string name="feedback_endpoint_cloud_not_ready">云端中转尚未实现：请先使用局域网 ws:// 地址</string>
+    <string name="status_failed">%1$d 条消息已暂停自动发送（%2$s）。可修正配置后重试，或确认后丢弃。</string>
+    <string name="action_retry_failed">重试失败消息</string>
+    <string name="action_discard_failed">丢弃失败消息</string>
+    <string name="title_discard_failed">确认丢弃失败消息？</string>
+    <string name="desc_discard_failed">丢弃后无法恢复，普通待发队列不受影响。</string>
+    <string name="feedback_failed_action_sent">已提交处理，请稍候查看状态</string>
 </resources>
