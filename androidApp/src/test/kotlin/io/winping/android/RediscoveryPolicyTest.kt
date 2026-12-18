@@ -4,7 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** 自动重发现回归网：连续失败阈值、限频、只有 ws:// 才自愈（审查 R-46）。 */
+/** 自动重发现回归网：连续失败阈值、限频、只有 ws:// 才自愈。 */
 class RediscoveryPolicyTest {
 
     private val now = 10_000_000L

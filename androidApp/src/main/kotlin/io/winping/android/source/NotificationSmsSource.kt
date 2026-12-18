@@ -21,7 +21,6 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
     override fun start(onMessage: (RawSms) -> Unit) {
         smsPackage = Telephony.Sms.getDefaultSmsPackage(context).orEmpty()
 
-        // 重入保护：重复 start 只刷新包名（审查 R-18②）。
         if (relay != null) return
 
         relay = onMessage
@@ -34,7 +33,6 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
 
     internal companion object {
 
-        /** 与前台服务、传输共用 TAG（审查 R-25）。 */
         private const val TAG = ProtocolDefaults.LOG_TAG
 
         /** 无消费者时的缓冲上限。够顶到前台服务起来即可，不做持久化。 */
@@ -100,7 +98,6 @@ class NotificationSmsSource(private val context: Context) : SmsSource {
 
             val consumer = relay
             if (consumer == null) {
-                // 无消费者时不直接丢，缓存起来等 start() 补投（审查 R-18③）。
                 synchronized(bufferLock) {
                     while (buffered.size >= BUFFER_CAPACITY) buffered.removeFirst()
                     buffered.addLast(raw)
